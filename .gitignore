@@ -1,0 +1,13 @@
+.gradle/
+.kotlin/
+.runtime-cache/
+.verification/
+**/__pycache__/
+*.so.*
+/local.properties
+/.idea/
+/build/
+/app/build/
+*.iml
+.DS_Store
+Thumbs.db

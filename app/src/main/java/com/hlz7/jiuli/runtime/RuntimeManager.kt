@@ -1,0 +1,329 @@
+package com.hlz7.jiuli.runtime
+
+import android.content.Context
+import android.os.Build
+import android.system.Os
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.FileVisitResult
+import java.nio.file.Path
+import java.nio.file.attribute.BasicFileAttributes
+import java.security.MessageDigest
+import java.util.Timer
+import java.util.TimerTask
+import java.util.concurrent.TimeUnit
+
+ data class RuntimeState(
+    val phase: String = "尚未安装", val progress: Float = 0f, val installed: Boolean = false,
+    val running: Boolean = false, val busy: Boolean = false, val logs: List<String> = emptyList(),
+    val error: String? = null, val heapMb: Int = 512,
+)
+
+class RuntimeManager private constructor(context: Context) {
+    private val app = context.applicationContext
+    private val root = File(app.filesDir, "jiuli-runtime").apply { mkdirs() }
+    private val guest = File(root, "ubuntu")
+    private val cache = File(root, "downloads").apply { mkdirs() }
+    private val marker = File(root, "installed-v1")
+    private val preferences = app.getSharedPreferences("runtime", Context.MODE_PRIVATE)
+    private val mutable = MutableStateFlow(RuntimeState(installed = marker.isFile,
+        phase = if (marker.isFile) "已安装，未启动" else "尚未安装", heapMb = preferences.getInt("heapMb", 512).coerceIn(128, 2048)))
+    val state: StateFlow<RuntimeState> = mutable
+    private val operations = Mutex()
+    private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+        .connectTimeout(30, TimeUnit.SECONDS).readTimeout(90, TimeUnit.SECONDS).build()
+    @Volatile private var task: Process? = null
+    @Volatile private var bot: Process? = null
+    @Volatile private var installJob: Job? = null
+    private var downloadCall: okhttp3.Call? = null
+    private val abi get() = Build.SUPPORTED_ABIS.firstOrNull { it in setOf("arm64-v8a", "x86_64") }
+        ?: error("当前仅支持 ARM64 和 x86_64 设备")
+
+    fun setHeap(mb: Int) {
+        require(mb in 128..2048)
+        preferences.edit().putInt("heapMb", mb).apply()
+        mutable.update { it.copy(heapMb = mb) }
+    }
+
+    fun clearLogs() { mutable.update { it.copy(logs = emptyList()) } }
+
+    private fun log(line: String) {
+        val clean = line.replace(Regex("\\u001B\\[[;\\d]*[ -/]*[@-~]"), "")
+            .replace(Regex("(?i)(token|password|secret|authorization)([\\s:=]+)[^\\s,]+"), "$1$2[已隐藏]").take(2000)
+        mutable.update { it.copy(logs = (it.logs + clean).takeLast(600)) }
+    }
+
+    private fun stage(phase: String, progress: Float) {
+        mutable.update { it.copy(phase = phase, progress = progress) }; log(phase)
+    }
+
+    suspend fun install() = withContext(Dispatchers.IO) {
+        if (!operations.tryLock()) return@withContext
+        installJob = currentCoroutineContext().job
+        try {
+            check(bot == null) { "请先停止机器人" }
+            mutable.update { it.copy(busy = true, error = null) }
+            stage("1/6 校验原生运行工具", 0f)
+            verifyNative()
+            check(root.usableSpace >= 2L * 1024 * 1024 * 1024) { "安装至少需要 2 GB 可用空间，建议预留 4 GB" }
+            val sources = JSONObject(app.assets.open("runtime/sources.lock.json").bufferedReader().use { it.readText() })
+                .getJSONObject("architectures").getJSONObject(abi)
+            if (!guest.isDirectory) {
+                stage("2/6 下载 Ubuntu 系统镜像", .05f)
+                val archive = download(sources.getJSONObject("ubuntu"), "ubuntu.tar.gz", .05f, .25f)
+                stage("3/6 解包系统镜像", .30f)
+                val staging = File(root, "ubuntu.staging")
+                removeStaging(staging)
+                SafeTar.extractGzip(archive, staging) { count ->
+                    currentCoroutineContextCheck()
+                    if (count % 500 == 0) log("已解包 $count 个条目")
+                }
+                check(staging.renameTo(guest)) { "无法完成系统目录原子切换" }
+            }
+            File(guest, "root").mkdirs()
+            File(guest, "tmp").mkdirs()
+            prepareGuestNetwork()
+            File(guest, "usr/sbin/policy-rc.d").apply { writeText("#!/bin/sh\nexit 101\n"); setExecutable(true, false) }
+            stage("4/6 安装 Linux 依赖", .40f)
+            runGuest("export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y --no-install-recommends ca-certificates git libatomic1 libstdc++6 python3 make g++ redis-server", 1800)
+            stage("5/6 下载并部署 Node.js", .60f)
+            download(sources.getJSONObject("node"), "node.tar.gz", .60f, .15f)
+            runGuest("tar -xzf /host-downloads/node.tar.gz --strip-components=1 -C /usr/local && node --version && npm install -g pnpm@10.11.0", 900)
+            stage("6/6 安装 JiuLi 框架与依赖", .80f)
+            runGuest("""
+                if [ ! -f /root/jiuli/package.json ]; then
+                  mkdir -p /root/jiuli
+                  cd /root/jiuli
+                  if [ ! -d .git ]; then git init; fi
+                  if ! git remote get-url origin >/dev/null 2>&1; then
+                    git remote add origin https://github.com/HL-z7/JiuLi.git
+                  fi
+                  attempt=1
+                  until git -c http.version=HTTP/1.1 fetch --depth 1 origin refs/heads/release; do
+                    if [ ${'$'}attempt -ge 3 ]; then exit 1; fi
+                    echo "GitHub 连接中断，${'$'}attempt/3 次失败，稍后重试"
+                    sleep ${'$'}((attempt * 2))
+                    attempt=${'$'}((attempt + 1))
+                  done
+                  git checkout -f FETCH_HEAD
+                fi
+                cd /root/jiuli
+                test -f package.json
+                PUPPETEER_SKIP_DOWNLOAD=1 pnpm install --no-frozen-lockfile
+                node --version
+                pnpm --version
+            """.trimIndent(), 2400)
+            currentCoroutineContext().ensureActive()
+            File(root, "installed-v1.tmp").apply { writeText("1\n"); check(renameTo(marker)) }
+            mutable.update { it.copy(installed = true, progress = 1f, phase = "安装完成", error = null) }
+            log("已安装。请在协议端完成账号登录，再到消息页添加连接。")
+        } catch (e: CancellationException) {
+            mutable.update { it.copy(phase = "安装已取消", error = "可重新点击安装继续，已有框架数据不会被删除") }
+            log("安装已取消"); throw e
+        } catch (e: Exception) {
+            mutable.update { it.copy(phase = "安装失败", error = e.message ?: "未知错误") }; log("安装失败：${e.message}")
+        } finally {
+            task?.let { terminate(it) }; task = null; installJob = null; downloadCall = null
+            mutable.update { it.copy(busy = false) }; operations.unlock()
+        }
+    }
+
+    private fun currentCoroutineContextCheck() {
+        if (installJob?.isActive == false) throw CancellationException("操作已取消")
+    }
+
+    fun cancelInstall() {
+        installJob?.cancel(); downloadCall?.cancel(); task?.destroy()
+    }
+
+    suspend fun start() = withContext(Dispatchers.IO) {
+        operations.withLock {
+            if (bot != null) return@withContext
+            try {
+                check(marker.isFile) { "请先安装运行环境" }; verifyNative()
+                mutable.update { it.copy(busy = true, error = null, phase = "正在启动") }
+                val heap = mutable.value.heapMb
+                val process = guestProcess("""
+                    redis-server --bind 127.0.0.1 --port 6379 --save '' --appendonly no &
+                    redis_pid=${'$'}!
+                    trap 'kill ${'$'}redis_pid 2>/dev/null || true' EXIT
+                    cd /root/jiuli
+                    export NODE_OPTIONS=--max-old-space-size=$heap
+                    node . start
+                """.trimIndent()).start()
+                bot = process
+                mutable.update { it.copy(running = true, busy = false, phase = "进程运行中") }
+                log("JiuLi 进程已启动，账号是否在线以协议连接和日志为准。")
+            } catch (e: Exception) {
+                mutable.update { it.copy(busy = false, running = false, phase = "启动失败", error = e.message) }; log("启动失败：${e.message}")
+            }
+        }
+        val owned = bot ?: return@withContext
+        try {
+            owned.inputStream.bufferedReader().useLines { lines -> lines.forEach(::log) }
+            val exit = owned.waitFor()
+            if (bot === owned) {
+                bot = null
+                mutable.update { it.copy(running = false, phase = "进程已退出（$exit）") }
+                log("进程退出，退出码 $exit")
+            }
+        } finally { terminate(owned) }
+    }
+
+    suspend fun stop() = withContext(Dispatchers.IO) {
+        operations.withLock {
+            val owned = bot ?: return@withLock
+            bot = null; terminate(owned)
+            mutable.update { it.copy(running = false, phase = "已停止", busy = false) }; log("已停止 JiuLi 及其子进程")
+        }
+    }
+
+    suspend fun command(command: String) = withContext(Dispatchers.IO) {
+        if (!operations.tryLock()) return@withContext
+        try {
+            check(marker.isFile) { "请先安装运行环境" }
+            check(command.isNotBlank() && command.length <= 4096) { "命令不能为空或超过 4096 字符" }
+            mutable.update { it.copy(busy = true, error = null) }
+            log("执行用户终端命令")
+            runGuest("cd /root/jiuli\n$command", 180)
+        } catch (e: Exception) {
+            mutable.update { it.copy(error = e.message) }; log("命令执行失败：${e.message}")
+        } finally { task = null; mutable.update { it.copy(busy = false) }; operations.unlock() }
+    }
+
+    private suspend fun download(asset: JSONObject, name: String, start: Float, span: Float): File {
+        val expected = asset.getString("sha256")
+        val destination = File(cache, name)
+        if (destination.isFile && sha256(destination) == expected) { log("复用已校验缓存：$name"); return destination }
+        val url = asset.getString("url"); require(url.startsWith("https://"))
+        val partial = File(cache, "$name.part")
+        val call = http.newCall(Request.Builder().url(url).build()); downloadCall = call
+        call.execute().use { response ->
+            check(response.isSuccessful) { "下载失败：HTTP ${response.code}" }
+            val body = response.body ?: error("下载内容为空")
+            val length = body.contentLength(); var done = 0L
+            body.byteStream().use { input -> partial.outputStream().use { output ->
+                val buffer = ByteArray(65536)
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val size = input.read(buffer); if (size < 0) break
+                    done += size; check(done <= 512L * 1024 * 1024) { "下载文件超出限制" }
+                    output.write(buffer, 0, size)
+                    if (length > 0) mutable.update { it.copy(progress = start + span * (done.toFloat() / length).coerceIn(0f, 1f)) }
+                }
+            } }
+        }
+        check(sha256(partial) == expected) { "SHA-256 校验失败，未解包或执行下载文件" }
+        Files.move(partial.toPath(), destination.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        downloadCall = null; log("SHA-256 校验通过：$name"); return destination
+    }
+
+    private fun verifyNative() {
+        val manifest = JSONObject(app.assets.open("runtime/native.json").bufferedReader().use { it.readText() }).getJSONObject(abi)
+        manifest.keys().forEach { name ->
+            val file = File(app.applicationInfo.nativeLibraryDir, name)
+            check(file.isFile && sha256(file) == manifest.getString(name)) { "原生工具校验失败：$name，请重新安装完整 APK" }
+        }
+    }
+
+    private fun prepareGuestNetwork() {
+        val connectivity = app.getSystemService(android.net.ConnectivityManager::class.java)
+        val dns = connectivity.activeNetwork?.let(connectivity::getLinkProperties)?.dnsServers.orEmpty()
+            .mapNotNull { it.hostAddress?.substringBefore('%') }.distinct()
+        check(dns.isNotEmpty()) { "设备未连接可用网络" }
+        val resolv = File(guest, "etc/resolv.conf")
+        if (Files.isSymbolicLink(resolv.toPath())) Files.delete(resolv.toPath())
+        resolv.writeText(dns.joinToString(separator = "", postfix = "") { "nameserver $it\n" })
+        val systemRoots = java.security.KeyStore.getInstance("AndroidCAStore").apply { load(null) }
+        val bundle = File(guest, "etc/ssl/certs/ca-certificates.crt")
+        bundle.parentFile?.mkdirs()
+        bundle.bufferedWriter().use { writer ->
+            val aliases = systemRoots.aliases()
+            while (aliases.hasMoreElements()) {
+                val cert = systemRoots.getCertificate(aliases.nextElement()) ?: continue
+                val pem = android.util.Base64.encodeToString(cert.encoded, android.util.Base64.NO_WRAP)
+                writer.append("-----BEGIN CERTIFICATE-----\n")
+                pem.chunked(64).forEach { writer.append(it).append("\n") }
+                writer.append("-----END CERTIFICATE-----\n")
+            }
+        }
+        val ubuntuSource = File(guest, "etc/apt/sources.list.d/ubuntu.sources")
+        val originalSource = File(guest, "etc/apt/sources.list.d/ubuntu.sources.jiuli-original")
+        if (ubuntuSource.isFile && !originalSource.exists()) {
+            check(ubuntuSource.renameTo(originalSource)) { "无法保留 Ubuntu 默认软件源" }
+        }
+        val archive = if (abi == "arm64-v8a") "https://ports.ubuntu.com/ubuntu-ports" else "https://archive.ubuntu.com/ubuntu"
+        val security = if (abi == "arm64-v8a") archive else "https://security.ubuntu.com/ubuntu"
+        File(guest, "etc/apt/sources.list").writeText(
+            "deb $archive noble main universe\n" +
+                "deb $archive noble-updates main universe\n" +
+                "deb $security noble-security main universe\n")
+        File(guest, "etc/apt/apt.conf.d/99jiuli").writeText(
+            "APT::Update::Error-Mode \"any\";\nAcquire::Retries \"2\";\n" +
+                "Acquire::https::Timeout \"30\";\nAcquire::Languages \"none\";\n")
+    }
+
+    private fun guestProcess(script: String): ProcessBuilder {
+        val native = app.applicationInfo.nativeLibraryDir
+        val temporary = File(root, "tmp").apply { mkdirs() }
+        val args = listOf("$native/libprocess-runner.so", "$native/libproot.so", "--kill-on-exit", "--link2symlink", "-0",
+            "-r", guest.absolutePath, "-b", "/dev", "-b", "/proc", "-b", "/sys", "-b", "${cache.absolutePath}:/host-downloads", "-w", "/root",
+            "/usr/bin/env", "-i", "HOME=/root", "USER=root", "LANG=C.UTF-8", "TERM=xterm-256color",
+            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "JIULI_NO_AUTO_INSTALL=1", "PUPPETEER_SKIP_DOWNLOAD=1",
+            "/bin/bash", "-e", "-c", script)
+        return ProcessBuilder(args).redirectErrorStream(true).directory(root).apply {
+            environment().apply {
+                remove("LD_PRELOAD"); put("LD_LIBRARY_PATH", native); put("PROOT_LOADER", "$native/libproot-loader.so")
+                if (File(native, "libproot-loader32.so").exists()) put("PROOT_LOADER_32", "$native/libproot-loader32.so")
+                put("PROOT_TMP_DIR", temporary.absolutePath)
+            }
+        }
+    }
+
+    private fun runGuest(script: String, timeoutSeconds: Int) {
+        val process = guestProcess(script).start(); task = process
+        var timedOut = false
+        val timer = Timer(true)
+        timer.schedule(object : TimerTask() { override fun run() { timedOut = true; process.destroy() } }, timeoutSeconds * 1000L)
+        try {
+            process.inputStream.bufferedReader().useLines { lines -> lines.forEach(::log) }
+            val exit = process.waitFor()
+            check(!timedOut) { "执行超时，可重试当前安装步骤" }
+            currentCoroutineContextCheck()
+            check(exit == 0) { "命令退出码 $exit，请查看终端日志" }
+        } finally { timer.cancel(); terminate(process); task = null }
+    }
+
+    private fun terminate(process: Process) {
+        if (process.isAlive) { process.destroy(); if (!process.waitFor(8, TimeUnit.SECONDS)) { process.destroyForcibly(); process.waitFor(2, TimeUnit.SECONDS) } }
+    }
+
+    private fun removeStaging(directory: File) {
+        check(directory.absoluteFile == File(root, "ubuntu.staging").absoluteFile)
+        if (!directory.exists()) return
+        Files.walkFileTree(directory.toPath(), object : SimpleFileVisitor<Path>() {
+            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult { Files.delete(file); return FileVisitResult.CONTINUE }
+            override fun postVisitDirectory(dir: Path, error: java.io.IOException?): FileVisitResult { if (error != null) throw error; Files.delete(dir); return FileVisitResult.CONTINUE }
+        })
+    }
+
+    companion object {
+        @Volatile private var instance: RuntimeManager? = null
+        fun get(context: Context): RuntimeManager = instance ?: synchronized(this) { instance ?: RuntimeManager(context).also { instance = it } }
+        fun sha256(file: File): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input -> val bytes = ByteArray(65536); while (true) { val n = input.read(bytes); if (n < 0) break; digest.update(bytes, 0, n) } }
+            return digest.digest().joinToString("") { "%02x".format(it) }
+        }
+    }
+}

@@ -1,0 +1,18 @@
+{
+  "arm64-v8a": {
+    "libandroid-shmem.so": "84475798e07c8174dbbfaec70a827fdb02f19ffa69a589380c13e7507fd0e731",
+    "libprocess-runner.so": "35e743e0ab5457480c5a1b001fd1b3047acd954564add0256c7b0d9edcad93fc",
+    "libproot-loader.so": "1da54355333cca3fb6ee10e3b82a24df24fb230c99241ce83809bf9e240609b5",
+    "libproot-loader32.so": "c429996fee730e1a4fe12625b22dab5a5bc2847a4cae274d36fd4a19cd8299a8",
+    "libproot.so": "aad737c5b546ee7471f133be90ef20f765aa98a303522557ceed3dff76605085",
+    "libtalloc.so": "160d39bc0d7ed946f22310d1d6f20addda21b02b0972dffe929fe49951543941"
+  },
+  "x86_64": {
+    "libandroid-shmem.so": "092926060298acd3778e6239033d7aef1280dcb59aebe021a3719612e6a3465f",
+    "libprocess-runner.so": "60064906ca25180e357cfeb7607e57cdf5ea1037a2b0f30e07f949f49a15b65a",
+    "libproot-loader.so": "a836b0569c84b1661333d16bacf6b396ff08fea816a5c936a82e08ddeeca8341",
+    "libproot-loader32.so": "fd5b394aa0801619e293b76fe6e830a3beb363aed4fa4b9a5a41f1388a0cb9b9",
+    "libproot.so": "08926a2164a54a4f7d8d4e64320fd4791e664906851600fd64491463b409a2d2",
+    "libtalloc.so": "7354442094c5363639cc87e1126e9298442a2546dd2a0699972f74d263901da2"
+  }
+}

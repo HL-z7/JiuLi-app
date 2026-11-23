@@ -1,0 +1,91 @@
+package com.hlz7.jiuli.runtime
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import com.hlz7.jiuli.MainActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+class RuntimeService : Service() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private lateinit var manager: RuntimeManager
+    @Volatile private var operating = false
+    @Volatile private var generation = 0
+    private val channel = "jiuli-runtime"
+
+    override fun onCreate() {
+        super.onCreate()
+        manager = RuntimeManager.get(this)
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(channel, "JiuLi 运行环境", NotificationManager.IMPORTANCE_LOW))
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                val owned = ++generation
+                scope.launch { manager.stop(); finishOperation(owned) }
+            }
+            ACTION_CANCEL -> manager.cancelInstall()
+            ACTION_INSTALL, ACTION_START, ACTION_RESTART -> {
+                val restart = intent.action == ACTION_RESTART
+                if (manager.state.value.busy || (!restart && (operating || manager.state.value.running))) return START_NOT_STICKY
+                operating = true
+                val owned = ++generation
+                startForeground(NOTIFICATION_ID, notification(if (intent.action == ACTION_INSTALL) "正在安装运行环境" else "JiuLi 进程运行中"))
+                scope.launch {
+                    try {
+                        if (restart) manager.stop()
+                        if (intent.action == ACTION_INSTALL) manager.install() else manager.start()
+                    } finally { finishOperation(owned) }
+                }
+            }
+            else -> stopSelfResult(startId)
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun finishOperation(owned: Int) {
+        if (owned != generation) return
+        operating = false
+        if (!manager.state.value.running && !manager.state.value.busy) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+    }
+
+    private fun notification(message: String): Notification {
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        return NotificationCompat.Builder(this, channel)
+            .setSmallIcon(android.R.drawable.stat_notify_sync_noanim).setContentTitle("JiuLi").setContentText(message)
+            .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).build()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+    override fun onDestroy() { manager.cancelInstall(); scope.cancel(); super.onDestroy() }
+
+    companion object {
+        private const val NOTIFICATION_ID = 7001
+        const val ACTION_INSTALL = "com.hlz7.jiuli.runtime.INSTALL"
+        const val ACTION_START = "com.hlz7.jiuli.runtime.START"
+        const val ACTION_RESTART = "com.hlz7.jiuli.runtime.RESTART"
+        const val ACTION_STOP = "com.hlz7.jiuli.runtime.STOP"
+        const val ACTION_CANCEL = "com.hlz7.jiuli.runtime.CANCEL"
+
+        fun request(context: Context, action: String) {
+            val intent = Intent(context, RuntimeService::class.java).setAction(action)
+            if (action in setOf(ACTION_START, ACTION_INSTALL, ACTION_RESTART)) context.startForegroundService(intent)
+            else context.startService(intent)
+        }
+    }
+}

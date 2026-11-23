@@ -1,0 +1,32 @@
+package com.hlz7.jiuli.protocol
+
+import org.junit.Test
+import org.junit.Assert.assertThrows
+
+class ProtocolSecurityTest {
+    @Test fun rejectsPlainHttpForPublicHosts() {
+        assertThrows(IllegalArgumentException::class.java) {
+            ProtocolSecurity.validate(ProtocolConfig(ProtocolKind.ONEBOT_V11, "http://example.com"))
+        }
+    }
+
+    @Test fun allowsExplicitPrivateHttpButRejectsUserInfo() {
+        ProtocolSecurity.validate(ProtocolConfig(ProtocolKind.ONEBOT_V11, "http://192.168.1.20:3000", allowLanHttp = true))
+        assertThrows(IllegalArgumentException::class.java) {
+            ProtocolSecurity.validate(ProtocolConfig(ProtocolKind.ONEBOT_V11, "http://name:secret@192.168.1.20:3000", allowLanHttp = true))
+        }
+    }
+
+    @Test fun rejectsSecretsInWebSocketQuery() {
+        assertThrows(IllegalArgumentException::class.java) {
+            ProtocolSecurity.validate(ProtocolConfig(ProtocolKind.ONEBOT_V11, "https://example.com/api",
+                eventWebSocketUrl = "wss://example.com/events?access_token=secret"))
+        }
+    }
+
+    @Test fun icqqRequiresSeparateNumericSelfId() {
+        assertThrows(IllegalArgumentException::class.java) {
+            ProtocolSecurity.validate(ProtocolConfig(ProtocolKind.ICQQ_WEB, "https://example.com", selfId = "wss://example.com"))
+        }
+    }
+}

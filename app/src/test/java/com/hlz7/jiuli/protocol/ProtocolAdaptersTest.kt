@@ -1,0 +1,91 @@
+package com.hlz7.jiuli.protocol
+
+import kotlinx.coroutines.runBlocking
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okhttp3.Response
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+class ProtocolAdaptersTest {
+    @Test fun oneBotSendsTextAsStandardArrayWithoutCqInjection() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("{\"status\":\"ok\",\"retcode\":0,\"data\":{\"message_id\":123}}"))
+            val adapter = OneBotV11Adapter()
+            adapter.connect(ProtocolConfig(ProtocolKind.ONEBOT_V11, server.url("/").toString(), allowLanHttp = true)) {}
+            val sendResult = adapter.sendMessage("private:456", false, "你好[CQ:at,qq=all]")
+            assertTrue("${sendResult.exceptionOrNull()?.javaClass?.name}: ${sendResult.exceptionOrNull()?.stackTraceToString()}", sendResult.isSuccess)
+            val request = server.takeRequest()
+            assertEquals("/send_private_msg", request.path)
+            val body = JSONObject(request.body.readUtf8())
+            assertEquals(456L, body.getLong("user_id"))
+            assertTrue(body.get("user_id") is Number)
+            assertEquals("你好[CQ:at,qq=all]", body.getJSONArray("message").getJSONObject(0).getJSONObject("data").getString("text"))
+            adapter.disconnect()
+        }
+    }
+    @Test fun oneBotApiFailureIsNotAnEmptySessionList() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("{\"status\":\"failed\",\"retcode\":100}"))
+            server.enqueue(MockResponse().setBody("{\"status\":\"ok\",\"retcode\":0,\"data\":[]}"))
+            val adapter = OneBotV11Adapter()
+            adapter.connect(ProtocolConfig(ProtocolKind.NAPCAT, server.url("/").toString(), allowLanHttp = true)) {}
+            assertTrue(adapter.getSessions().isFailure)
+            repeat(2) {
+                val request = server.takeRequest()
+                assertEquals("POST", request.method)
+                assertTrue(request.path == "/get_group_list" || request.path == "/get_friend_list")
+                assertEquals("{}", request.body.readUtf8())
+            }
+            adapter.disconnect()
+        }
+    }
+    @Test fun oneBotReceivesAndDeduplicatesWebSocketEvents() = runBlocking {
+        MockWebServer().use { server ->
+            val latch = CountDownLatch(1)
+            var received: MessageEnvelope? = null
+            server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    webSocket.send("{\"post_type\":\"message\",\"message_type\":\"group\",\"self_id\":123,\"group_id\":456,\"user_id\":789,\"message_id\":1,\"time\":1700000000,\"message\":[{\"type\":\"text\",\"data\":{\"text\":\"你好\"}}]}")
+                }
+            }))
+            val adapter = OneBotV11Adapter()
+            adapter.connect(ProtocolConfig(ProtocolKind.NAPCAT, server.url("/").toString(), server.url("/events").toString().replace("http:", "ws:"), allowLanHttp = true)) {
+                received = it; latch.countDown()
+            }
+            assertTrue(latch.await(5, TimeUnit.SECONDS))
+            assertEquals("group:456", received?.sessionId)
+            assertEquals("你好", received?.text)
+            assertEquals(1700000000000L, received?.timestamp)
+            adapter.disconnect()
+        }
+    }
+    @Test fun icqqSendsFlatSegmentsAndHonorsFailure() = runBlocking {
+        MockWebServer().use { server ->
+            val api = CountDownLatch(1)
+            var sent: RecordedRequest? = null
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (request.path == "/hl-icqq-web-ws") return MockResponse().withWebSocketUpgrade(object : WebSocketListener() {})
+                    sent = request; api.countDown()
+                    return MockResponse().setBody("{\"success\":false,\"error\":\"offline\"}")
+                }
+            }
+            val adapter = IcqqWebAdapter()
+            adapter.connect(ProtocolConfig(ProtocolKind.ICQQ_WEB, server.url("/hl-icqq-web").toString(), accessToken = "secret", allowLanHttp = true, selfId = "123456")) {}
+            assertTrue(adapter.sendMessage("group:789", true, "你好").isFailure)
+            assertTrue(api.await(5, TimeUnit.SECONDS))
+            assertEquals("/hl-icqq-web/api/bot/123456/group/789/send", sent?.path)
+            assertEquals("Bearer secret", sent?.getHeader("Authorization"))
+            assertEquals("你好", JSONObject(sent!!.body.readUtf8()).getJSONArray("segments").getJSONObject(0).optString("text"))
+            adapter.disconnect()
+        }
+    }
+}
