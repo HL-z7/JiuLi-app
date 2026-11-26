@@ -11,7 +11,7 @@ class ProtocolSecurityTest {
     }
 
     @Test fun allowsExplicitPrivateHttpButRejectsUserInfo() {
-        ProtocolSecurity.validate(ProtocolConfig(ProtocolKind.ONEBOT_V11, "http://192.168.1.20:3000", allowLanHttp = true))
+        ProtocolSecurity.validate(ProtocolConfig(ProtocolKind.ONEBOT_V11, "http://192.168.1.20:3000", allowLanHttp = true, selfId = "123456"))
         assertThrows(IllegalArgumentException::class.java) {
             ProtocolSecurity.validate(ProtocolConfig(ProtocolKind.ONEBOT_V11, "http://name:secret@192.168.1.20:3000", allowLanHttp = true))
         }
@@ -19,7 +19,7 @@ class ProtocolSecurityTest {
 
     @Test fun rejectsSecretsInWebSocketQuery() {
         assertThrows(IllegalArgumentException::class.java) {
-            ProtocolSecurity.validate(ProtocolConfig(ProtocolKind.ONEBOT_V11, "https://example.com/api",
+            ProtocolSecurity.validate(ProtocolConfig(ProtocolKind.ONEBOT_V11, "https://example.com/api", selfId = "123456",
                 eventWebSocketUrl = "wss://example.com/events?access_token=secret"))
         }
     }

@@ -18,4 +18,5 @@ interface ProtocolAdapter {
     suspend fun sendMessage(sessionId: String, isGroup: Boolean, message: String): Result<MessageEnvelope>
     suspend fun getSessions(): Result<List<ChatSession>>
     suspend fun getHistory(sessionId: String, isGroup: Boolean, limit: Int = 30): Result<List<MessageEnvelope>>
+    suspend fun clearHistory(sessionId: String? = null) {}
 }

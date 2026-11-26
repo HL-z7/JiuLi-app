@@ -42,68 +42,140 @@ abstract class BaseProtocolAdapter : ProtocolAdapter {
     protected var selectedSession: ChatSession? = null
     protected val client = OkHttpClient.Builder().connectTimeout(12, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS).pingInterval(25, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build()
-    protected var config: ProtocolConfig? = null
-    protected var socket: WebSocket? = null
-    protected var messageCallback: ((MessageEnvelope) -> Unit)? = null
+    @Volatile protected var config: ProtocolConfig? = null
+    @Volatile protected var socket: WebSocket? = null
+    @Volatile private var messageCallback: ((MessageEnvelope) -> Unit)? = null
     protected val history = ConcurrentHashMap<String, MutableList<MessageEnvelope>>()
-    private val reconnectExecutor = Executors.newSingleThreadScheduledExecutor()
+    private val lifecycleLock = Any()
+    private val historyLock = Any()
+    private var connectionGeneration = 0L
+    private var reconnectExecutor: java.util.concurrent.ScheduledExecutorService? = null
     private var reconnectRequest: Request? = null
     @Volatile private var reconnectDelay = 1L
 
     override suspend fun disconnect() {
-        config = null
-        reconnectRequest = null
-        socket?.cancel()
-        socket = null
-        reconnectExecutor.shutdownNow()
-        mutableConnection.value = "未连接"
+        synchronized(lifecycleLock) {
+            connectionGeneration++
+            config = null
+            reconnectRequest = null
+            messageCallback = null
+            socket?.cancel()
+            socket = null
+            synchronized(historyLock) { history.clear() }
+            selectedSession = null
+            reconnectExecutor?.shutdownNow()
+            reconnectExecutor = null
+            mutableConnection.value = "未连接"
+        }
     }
+
     override suspend fun select(session: ChatSession) { selectedSession = session }
 
-    protected fun socketListener(onOpen: (WebSocket) -> Unit = {}, onText: (String) -> Unit): WebSocketListener = object : WebSocketListener() {
+    protected fun activate(config: ProtocolConfig, onMessage: (MessageEnvelope) -> Unit): Long = synchronized(lifecycleLock) {
+        connectionGeneration++
+        socket?.cancel()
+        socket = null
+        reconnectRequest = null
+        reconnectExecutor?.shutdownNow()
+        reconnectExecutor = Executors.newSingleThreadScheduledExecutor()
+        reconnectDelay = 1L
+        synchronized(historyLock) { history.clear() }
+        selectedSession = null
+        this.config = config
+        messageCallback = onMessage
+        mutableConnection.value = "正在连接"
+        connectionGeneration
+    }
+
+    protected fun activeConnection(): Pair<ProtocolConfig, Long>? = synchronized(lifecycleLock) {
+        config?.let { it to connectionGeneration }
+    }
+
+    private fun isCurrentLocked(generation: Long, webSocket: WebSocket? = null): Boolean =
+        config != null && connectionGeneration == generation && (webSocket == null || socket === webSocket)
+
+    protected fun socketListener(generation: Long, onOpen: (WebSocket) -> Unit = {}, onText: (String) -> Unit): WebSocketListener = object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
-            reconnectDelay = 1L
-            mutableConnection.value = "已连接"
-            onOpen(webSocket)
+            synchronized(lifecycleLock) {
+                if (!isCurrentLocked(generation, webSocket)) return@synchronized
+                reconnectDelay = 1L
+                mutableConnection.value = "已连接"
+                onOpen(webSocket)
+            }
         }
-        override fun onMessage(webSocket: WebSocket, text: String) = onText(text)
+
+        override fun onMessage(webSocket: WebSocket, text: String) {
+            synchronized(lifecycleLock) {
+                if (isCurrentLocked(generation, webSocket)) onText(text)
+            }
+        }
+
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-            if (config == null) return
-            mutableConnection.value = "连接中断，准备重连"
-            scheduleReconnect(onOpen, onText)
+            synchronized(lifecycleLock) {
+                if (!isCurrentLocked(generation, webSocket)) return@synchronized
+                mutableConnection.value = "连接中断，准备重连"
+                scheduleReconnect(generation, webSocket, onOpen, onText)
+            }
         }
+
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-            if (config == null) return
-            mutableConnection.value = "连接已关闭，准备重连"
-            scheduleReconnect(onOpen, onText)
+            synchronized(lifecycleLock) {
+                if (!isCurrentLocked(generation, webSocket)) return@synchronized
+                mutableConnection.value = "连接已关闭，准备重连"
+                scheduleReconnect(generation, webSocket, onOpen, onText)
+            }
         }
-        private fun scheduleReconnect(open: (WebSocket) -> Unit, receive: (String) -> Unit) {
-            val request = reconnectRequest ?: return
-            val wait = reconnectDelay
-            reconnectDelay = (reconnectDelay * 2).coerceAtMost(30L)
-            reconnectExecutor.schedule({
-                if (config != null && reconnectRequest === request) socket = client.newWebSocket(request, socketListener(open, receive))
+    }
+
+    private fun scheduleReconnect(generation: Long, failedSocket: WebSocket, open: (WebSocket) -> Unit, receive: (String) -> Unit) {
+        val request = reconnectRequest ?: return
+        val executor = reconnectExecutor ?: return
+        val wait = reconnectDelay
+        reconnectDelay = (reconnectDelay * 2).coerceAtMost(30L)
+        try {
+            executor.schedule({
+                synchronized(lifecycleLock) {
+                    if (!isCurrentLocked(generation, failedSocket) || reconnectRequest !== request) return@synchronized
+                    socket = client.newWebSocket(request, socketListener(generation, open, receive))
+                }
             }, wait, TimeUnit.SECONDS)
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            // Disconnect may shut down the executor between a failure callback and scheduling.
         }
     }
 
-    protected fun openSocket(request: Request, onOpen: (WebSocket) -> Unit = {}, onText: (String) -> Unit) {
-        reconnectRequest = request
-        socket = client.newWebSocket(request, socketListener(onOpen, onText))
+    protected fun openSocket(request: Request, generation: Long, onOpen: (WebSocket) -> Unit = {}, onText: (String) -> Unit) {
+        synchronized(lifecycleLock) {
+            if (!isCurrentLocked(generation)) return
+            reconnectRequest = request
+            socket = client.newWebSocket(request, socketListener(generation, onOpen, onText))
+        }
     }
 
-    protected fun remember(message: MessageEnvelope) {
-        val list = history.getOrPut(message.sessionId) { mutableListOf() }
-        synchronized(list) {
-            if (message.id.isNotBlank() && list.any { it.id == message.id }) return
-            list.add(message)
-            if (list.size > 500) list.removeAt(0)
+    protected fun remember(message: MessageEnvelope, expectedGeneration: Long? = null) {
+        synchronized(lifecycleLock) {
+            if (config == null || (expectedGeneration != null && connectionGeneration != expectedGeneration)) return
+            val key = MessageIdentity.messageKey(message)
+            synchronized(historyLock) {
+                val list = history.getOrPut(message.sessionId) { mutableListOf() }
+                if (list.any { MessageIdentity.messageKey(it) == key }) return
+                list.add(message)
+                if (list.size > 500) list.removeAt(0)
+            }
+            messageCallback?.invoke(message)
         }
-        messageCallback?.invoke(message)
     }
 
     override suspend fun getHistory(sessionId: String, isGroup: Boolean, limit: Int): Result<List<MessageEnvelope>> =
-        Result.success(history[sessionId]?.let { synchronized(it) { it.takeLast(limit.coerceIn(1, 200)).toList() } }.orEmpty())
+        Result.success(synchronized(historyLock) {
+            history[sessionId]?.takeLast(limit.coerceIn(1, 200))?.toList().orEmpty()
+        })
+
+    override suspend fun clearHistory(sessionId: String?) {
+        synchronized(historyLock) {
+            if (sessionId == null) history.clear() else history.remove(sessionId)
+        }
+    }
 
     protected fun headers(builder: Request.Builder, accessToken: String): Request.Builder = builder.apply {
         if (accessToken.isNotBlank()) header("Authorization", "Bearer $accessToken").header("X-Access-Token", accessToken)
@@ -128,12 +200,20 @@ abstract class BaseProtocolAdapter : ProtocolAdapter {
     }
 
     protected fun parseEvent(obj: JSONObject): MessageEnvelope? {
-        if (obj.optString("post_type") !in setOf("message", "message_sent")) return null
+        val postType = obj.optString("post_type")
+        if (postType !in setOf("message", "message_sent")) return null
+        val expectedSelfId = config?.selfId.orEmpty()
+        if (expectedSelfId.isNotBlank() && obj.optString("self_id") != expectedSelfId) return null
         val type = obj.optString("message_type")
         if (type !in setOf("group", "private")) return null
         val group = type == "group"
+        val outgoing = postType == "message_sent"
         val sender = obj.optJSONObject("sender") ?: JSONObject()
-        val id = if (group) obj.optString("group_id") else obj.optString("user_id")
+        val id = when {
+            group -> obj.optString("group_id")
+            outgoing -> obj.optString("target_id")
+            else -> obj.optString("user_id")
+        }
         if (id.isBlank()) return null
         val segments = obj.optJSONArray("message") ?: JSONArray()
         val text = buildString {
@@ -151,10 +231,10 @@ abstract class BaseProtocolAdapter : ProtocolAdapter {
                 }
             }
         }
-        return MessageEnvelope(obj.optString("message_id", "${obj.optLong("time")}-${obj.optString("user_id")}"),
+        return MessageEnvelope(obj.optString("message_id"),
             "${if (group) "group" else "private"}:$id", obj.optString("user_id"), sender.optString("card").ifBlank { sender.optString("nickname") },
             text.ifBlank { obj.optString("raw_message").ifBlank { (obj.opt("message") as? String).orEmpty() } },
-            obj.optString("post_type") == "message_sent" || obj.optString("self_id") == obj.optString("user_id"), normalizedTime(obj.optLong("time")), obj.toString())
+            outgoing || obj.optString("self_id") == obj.optString("user_id"), normalizedTime(obj.optLong("time")), obj.toString())
     }
 }
 
@@ -163,14 +243,13 @@ class OneBotV11Adapter : BaseProtocolAdapter() {
 
     override suspend fun connect(config: ProtocolConfig, onMessage: (MessageEnvelope) -> Unit) {
         ProtocolSecurity.validate(config)
-        this.config = config
-        messageCallback = onMessage
+        val generation = activate(config, onMessage)
         if (config.eventWebSocketUrl.isBlank()) {
             mutableConnection.value = "HTTP 已配置；未配置事件 WebSocket，不能接收实时消息"
             return
         }
         val request = headers(Request.Builder().url(config.eventWebSocketUrl), config.accessToken).build()
-        openSocket(request) { text -> runCatching { parseEvent(JSONObject(text)) }.getOrNull()?.let(::remember) }
+        openSocket(request, generation) { text -> runCatching { parseEvent(JSONObject(text)) }.getOrNull()?.let { remember(it, generation) } }
     }
 
     override suspend fun sendMessage(sessionId: String, isGroup: Boolean, message: String): Result<MessageEnvelope> {
@@ -183,7 +262,7 @@ class OneBotV11Adapter : BaseProtocolAdapter() {
             .mapCatching { response ->
                 check(response.optString("status", "ok") !in setOf("failed", "error") && response.optInt("retcode", 0) == 0) { response.optString("message", "OneBot API 返回失败") }
                 MessageEnvelope(response.optJSONObject("data")?.optString("message_id").orEmpty(), sessionId, "self", "我", message, true,
-                    System.currentTimeMillis(), response.toString()).also(::remember)
+                    System.currentTimeMillis(), response.toString())
             }
     }
 
@@ -234,11 +313,11 @@ class IcqqWebAdapter : BaseProtocolAdapter() {
     override suspend fun connect(config: ProtocolConfig, onMessage: (MessageEnvelope) -> Unit) {
         ProtocolSecurity.validate(config)
         selfId = config.selfId
-        this.config = config
-        messageCallback = onMessage
+        val generation = activate(config, onMessage)
+        selectedSession = null
         val wsUrl = config.eventWebSocketUrl.ifBlank { config.baseUrl.trimEnd('/') + "-ws" }
         val request = headers(Request.Builder().url(wsUrl), config.accessToken).build()
-        openSocket(request, onOpen = { webSocket -> watch(webSocket, selectedSession) }) { text ->
+        openSocket(request, generation, onOpen = { webSocket -> watch(webSocket, selectedSession) }) { text ->
             runCatching { JSONObject(text) }.getOrNull()?.let { obj ->
                 val eventSelfId = obj.optString("selfId")
                 val type = obj.optString("type")
@@ -254,7 +333,7 @@ class IcqqWebAdapter : BaseProtocolAdapter() {
                         msg.optString("nickname").ifBlank { msg.optString("sender_name") },
                         msg.optString("raw_message").ifBlank { flattenSegments(msg.optJSONArray("message")) },
                         msg.optBoolean("me") || msg.optBoolean("is_bot") || userId == selfId,
-                        normalizedTime(msg.optLong("timestamp", msg.optLong("time"))), msg.toString()))
+                        normalizedTime(msg.optLong("timestamp", msg.optLong("time"))), msg.toString()), generation)
                 }
             }
         }
@@ -268,7 +347,7 @@ class IcqqWebAdapter : BaseProtocolAdapter() {
         return httpJson("${cfg.baseUrl.trimEnd('/')}/api/bot/$selfId/$path/$target/send", cfg.accessToken, body)
             .mapCatching { result ->
                 check(result.optBoolean("success", false)) { result.optString("error").ifBlank { "icqq-web 消息发送失败" } }
-                MessageEnvelope(result.optString("message_id"), sessionId, selfId, "我", message, true, System.currentTimeMillis(), result.toString()).also(::remember)
+                MessageEnvelope(result.optString("message_id"), sessionId, selfId, "我", message, true, System.currentTimeMillis(), result.toString())
             }
     }
 
@@ -289,7 +368,7 @@ class IcqqWebAdapter : BaseProtocolAdapter() {
                     MessageEnvelope(msg.optString("message_id", msg.optString("msg_idx")), sessionId,
                         msg.optString("user_id"), msg.optString("nickname"), msg.optString("raw_message").ifBlank { flattenSegments(msg.optJSONArray("message")) },
                         msg.optBoolean("me") || msg.optBoolean("is_bot"), normalizedTime(msg.optLong("timestamp", msg.optLong("time"))), msg.toString())
-                }.also { list -> history[sessionId] = list.toMutableList() }
+                }
             }
     }
 

@@ -71,6 +71,7 @@ import com.hlz7.jiuli.protocol.ProtocolConfig
 import com.hlz7.jiuli.protocol.ProtocolKind
 import com.hlz7.jiuli.protocol.ProtocolUiState
 import com.hlz7.jiuli.protocol.ChatSession
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private val Ink = Color(0xFF101925)
@@ -274,9 +275,22 @@ private fun RuntimeActions(runtime: RuntimeManager, busy: Boolean, running: Bool
 @Composable
 private fun MessagesPage(state: ProtocolUiState, controller: ProtocolController, modifier: Modifier = Modifier) {
     var showAdd by remember { mutableStateOf(false) }
-    var selectedSession by remember { mutableStateOf<ChatSession?>(null) }
+    var editingIndex by remember { mutableStateOf<Int?>(null) }
     var draft by remember { mutableStateOf("") }
+    var sessionQuery by remember { mutableStateOf("") }
+    var confirmClearSession by remember { mutableStateOf(false) }
+    var confirmClearAll by remember { mutableStateOf(false) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var visibleSessions by remember(state.historyProfileKey) { mutableStateOf(state.sessions) }
+    LaunchedEffect(sessionQuery, state.historyProfileKey, state.sessions) {
+        val query = sessionQuery.trim()
+        if (query.isEmpty()) {
+            visibleSessions = state.sessions
+        } else {
+            delay(250)
+            visibleSessions = controller.searchSessions(query)
+        }
+    }
     val context = androidx.compose.ui.platform.LocalContext.current
     LazyColumn(modifier.fillMaxSize().padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item { SectionTitle("消息收发", "统一消息模型 · OneBot 11 / NapCat / icqq-web") }
@@ -286,29 +300,47 @@ private fun MessagesPage(state: ProtocolUiState, controller: ProtocolController,
                     Text("协议连接", fontWeight = FontWeight.Bold, color = Ink)
                     Text("当前：${state.status}${state.error?.let { " · $it" }.orEmpty()}", color = if (state.error == null) Muted else MaterialTheme.colorScheme.error, fontSize = 12.sp)
                     state.configs.forEachIndexed { index, config ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("${config.kind.label} · ${config.baseUrl}", Modifier.weight(1f), fontSize = 12.sp, color = Ink)
-                            TextButton(onClick = { scope.launch { controller.connect(index); controller.refreshSessions() } }) { Text("连接") }
-                            TextButton(onClick = { scope.launch { controller.remove(index) } }) { Text("删除") }
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("${config.kind.label} · ${config.baseUrl}", fontSize = 12.sp, color = Ink, maxLines = 2)
+                            Text("机器人：${config.selfId.ifBlank { "未设置账号" }}", fontSize = 11.sp, color = Muted)
+                            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                                TextButton(onClick = { editingIndex = index; showAdd = true }) { Text("设置") }
+                                TextButton(onClick = { scope.launch { controller.connect(index) } }) { Text("连接") }
+                                TextButton(onClick = { scope.launch { controller.loadOffline(index) } }) { Text("离线") }
+                                TextButton(onClick = { scope.launch { controller.remove(index) } }) { Text("删除") }
+                            }
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { showAdd = true }, modifier = Modifier.weight(1f)) { Text("添加协议") }
+                        Button(onClick = { editingIndex = null; showAdd = true }, modifier = Modifier.weight(1f)) { Text("添加协议") }
                         OutlinedButton(onClick = { scope.launch { controller.disconnect() } }) { Text("断开") }
                         OutlinedButton(onClick = { scope.launch { controller.refreshSessions() } }) { Text("刷新会话") }
                     }
                 }
             }
         }
-        item { SectionTitle("会话", "选择一个群或好友查看消息") }
-        if (state.sessions.isEmpty()) item { EmptyState("没有可用会话", "连接协议端后刷新会话列表。") }
-        items(state.sessions) { session ->
-            FeatureCard(session.title, if (session.isGroup) "群聊" else "私聊", if (state.selected?.id == session.id) "已选择" else "打开") {
-                selectedSession = session
-                scope.launch { controller.select(session) }
+        item { SectionTitle("会话", "搜索当前协议端与本机缓存的会话") }
+        item {
+            OutlinedTextField(sessionQuery, { sessionQuery = it }, Modifier.fillMaxWidth(),
+                label = { Text("搜索会话名称、编号或最近消息") }, singleLine = true)
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { confirmClearSession = true }, enabled = state.selected != null, modifier = Modifier.weight(1f)) {
+                    Text("清空当前记录")
+                }
+                OutlinedButton(onClick = { confirmClearAll = true }, modifier = Modifier.weight(1f)) {
+                    Text("清空全部本地记录")
+                }
             }
         }
-        item { SectionTitle(state.selected?.title ?: "消息记录", "显示本地实时接收的文本消息") }
+        if (visibleSessions.isEmpty()) item { EmptyState("没有可用会话", if (state.sessions.isEmpty()) "连接协议端后刷新，或连接已保存的协议查看本机缓存。" else "没有匹配的会话。") }
+        items(visibleSessions) { session ->
+            FeatureCard(session.title, if (session.isGroup) "群聊" else "私聊", if (state.selected?.id == session.id) "已选择" else "打开") {
+                scope.launch { controller.select(session, state.historyProfileKey) }
+            }
+        }
+        item { SectionTitle(state.selected?.title ?: "消息记录", if (state.activeIndex >= 0) "本地加密历史 · 实时消息" else "离线只读 · 仅本机加密历史") }
         items(state.messages) { message ->
             Card(colors = CardDefaults.cardColors(containerColor = if (message.isOutgoing) Color(0xFFDDF5EF) else Color.White), shape = RoundedCornerShape(14.dp)) {
                 Column(Modifier.fillMaxWidth().padding(12.dp)) {
@@ -319,41 +351,68 @@ private fun MessagesPage(state: ProtocolUiState, controller: ProtocolController,
         }
         item {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(draft, { draft = it }, Modifier.weight(1f), label = { Text("输入文本消息") }, enabled = state.selected != null)
-                Button(enabled = draft.isNotBlank() && state.selected != null && !state.sending, onClick = {
+                OutlinedTextField(draft, { draft = it }, Modifier.weight(1f), label = { Text(if (state.activeIndex >= 0) "输入文本消息" else "离线记录只读") }, enabled = state.activeIndex >= 0 && state.selected != null)
+                Button(enabled = state.activeIndex >= 0 && draft.isNotBlank() && state.selected != null && !state.sending, onClick = {
                     val text = draft.trim(); scope.launch { if (controller.send(text) && draft.trim() == text) draft = "" }
                 }) { Text("发送") }
             }
         }
     }
+    if (confirmClearSession) AlertDialog(
+        onDismissRequest = { confirmClearSession = false },
+        title = { Text("清空当前会话记录？") },
+        text = { Text("只删除本机加密缓存，不会删除协议服务端记录；重新读取服务端历史后，消息可能再次出现。") },
+        confirmButton = { TextButton(onClick = {
+            confirmClearSession = false
+            scope.launch { controller.clearSelectedHistory() }
+        }) { Text("清空本机记录") } },
+        dismissButton = { TextButton(onClick = { confirmClearSession = false }) { Text("取消") } }
+    )
+    if (confirmClearAll) AlertDialog(
+        onDismissRequest = { confirmClearAll = false },
+        title = { Text("清空全部本地消息？") },
+        text = { Text("会删除所有协议账号的本机加密消息缓存，不影响服务端数据。此操作不可撤销。") },
+        confirmButton = { TextButton(onClick = {
+            confirmClearAll = false
+            scope.launch { controller.clearAllHistory() }
+        }) { Text("清空全部") } },
+        dismissButton = { TextButton(onClick = { confirmClearAll = false }) { Text("取消") } }
+    )
     if (showAdd) {
-        var kind by remember { mutableStateOf(ProtocolKind.ONEBOT_V11) }
-        var base by remember { mutableStateOf("") }
-        var ws by remember { mutableStateOf("") }
-        var selfId by remember { mutableStateOf("") }
-        var token by remember { mutableStateOf("") }
-        var allowHttp by remember { mutableStateOf(false) }
+        val editingConfig = editingIndex?.let(state.configs::getOrNull)
+        var kind by remember(editingIndex) { mutableStateOf(editingConfig?.kind ?: ProtocolKind.ONEBOT_V11) }
+        var base by remember(editingIndex) { mutableStateOf(editingConfig?.baseUrl.orEmpty()) }
+        var ws by remember(editingIndex) { mutableStateOf(editingConfig?.eventWebSocketUrl.orEmpty()) }
+        var selfId by remember(editingIndex) { mutableStateOf(editingConfig?.selfId.orEmpty()) }
+        var token by remember(editingIndex) { mutableStateOf("") }
+        var allowHttp by remember(editingIndex) { mutableStateOf(editingConfig?.allowLanHttp ?: false) }
         var expanded by remember { mutableStateOf(false) }
-        AlertDialog(onDismissRequest = { showAdd = false }, title = { Text("添加协议") },
+        var formError by remember(editingIndex) { mutableStateOf<String?>(null) }
+        AlertDialog(onDismissRequest = { showAdd = false }, title = { Text(if (editingConfig == null) "添加协议" else "编辑协议") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     BoxMenu(kind.label, expanded, { expanded = true }, { expanded = false }) { chosen -> kind = chosen }
                     OutlinedTextField(base, { base = it }, label = { Text("HTTP 服务地址") }, singleLine = true)
                     if (kind != ProtocolKind.ICQQ_WEB) OutlinedTextField(ws, { ws = it }, label = { Text("事件 WebSocket 地址（可选）") }, singleLine = true)
-                    if (kind == ProtocolKind.ICQQ_WEB) OutlinedTextField(selfId, { selfId = it }, label = { Text("机器人 QQ 号") }, singleLine = true)
-                    OutlinedTextField(token, { token = it }, label = { Text("访问令牌") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
+                    OutlinedTextField(selfId, { selfId = it }, label = { Text("机器人 QQ 号（用于隔离本机记录）") }, singleLine = true)
+                    OutlinedTextField(token, { token = it }, label = { Text(if (editingConfig == null) "访问令牌" else "新访问令牌（留空保持不变）") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         androidx.compose.material3.Checkbox(allowHttp, { allowHttp = it })
                         Text("允许明文 HTTP（仅本机/局域网）", fontSize = 12.sp)
                     }
+                    formError?.let { Text(it, color = Color(0xFFB3261E), fontSize = 12.sp) }
                 }
             }, confirmButton = { TextButton(onClick = {
                 val wsUrl = ws.trim().ifBlank {
                     if (kind == ProtocolKind.ICQQ_WEB) (base.trim().trimEnd('/') + "-ws").replaceFirst("https://", "wss://").replaceFirst("http://", "ws://") else ""
                 }
-                val config = ProtocolConfig(kind, base.trim(), wsUrl, token, allowHttp, selfId.trim())
-                scope.launch { if (controller.save(config)) { showAdd = false; token = "" } }
-            }) { Text("保存") } }, dismissButton = { TextButton(onClick = { showAdd = false }) { Text("取消") } })
+                val config = ProtocolConfig(kind, base.trim(), wsUrl, token.ifBlank { editingConfig?.accessToken.orEmpty() }, allowHttp, selfId.trim())
+                scope.launch {
+                    val saved = editingIndex?.let { controller.update(it, config) } ?: controller.save(config)
+                    if (saved) { showAdd = false; editingIndex = null; token = "" }
+                    else formError = controller.state.value.error ?: "保存失败，请检查协议地址和机器人 QQ 号"
+                }
+            }) { Text(if (editingIndex == null) "保存" else "更新") } }, dismissButton = { TextButton(onClick = { showAdd = false; editingIndex = null }) { Text("取消") } })
     }
 }
 
@@ -385,10 +444,10 @@ private fun SettingsPage(state: ProtocolUiState, heapMb: Int, onOpenMessages: ()
                 }
             }
         }
-        item { SettingCard("数据与隐私", "访问令牌通过 Android Keystore 加密保存；仅向你配置的协议端发送消息") }
+        item { SettingCard("数据与隐私", "访问令牌和本地消息历史均通过 Android Keystore 的 AES-GCM 加密；清理操作只删除本机缓存，不影响协议服务端记录") }
         item { SettingCard("兼容范围", "支持 OneBot 11 文本消息与 icqq-web 文本接口；NapCatQQ 使用 OneBot 11 接口") }
         item { SettingCard("JiuLi 文档", "hlz7.com/jiuli") }
-        item { SettingCard("关于", "JiuLi Android · 0.1.0") }
+        item { SettingCard("关于", "JiuLi Android · 0.2.0") }
     }
 }
 

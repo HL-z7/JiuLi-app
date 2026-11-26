@@ -19,7 +19,7 @@ class ProtocolAdaptersTest {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setBody("{\"status\":\"ok\",\"retcode\":0,\"data\":{\"message_id\":123}}"))
             val adapter = OneBotV11Adapter()
-            adapter.connect(ProtocolConfig(ProtocolKind.ONEBOT_V11, server.url("/").toString(), allowLanHttp = true)) {}
+            adapter.connect(ProtocolConfig(ProtocolKind.ONEBOT_V11, server.url("/").toString(), allowLanHttp = true, selfId = "123456")) {}
             val sendResult = adapter.sendMessage("private:456", false, "你好[CQ:at,qq=all]")
             assertTrue("${sendResult.exceptionOrNull()?.javaClass?.name}: ${sendResult.exceptionOrNull()?.stackTraceToString()}", sendResult.isSuccess)
             val request = server.takeRequest()
@@ -36,7 +36,7 @@ class ProtocolAdaptersTest {
             server.enqueue(MockResponse().setBody("{\"status\":\"failed\",\"retcode\":100}"))
             server.enqueue(MockResponse().setBody("{\"status\":\"ok\",\"retcode\":0,\"data\":[]}"))
             val adapter = OneBotV11Adapter()
-            adapter.connect(ProtocolConfig(ProtocolKind.NAPCAT, server.url("/").toString(), allowLanHttp = true)) {}
+            adapter.connect(ProtocolConfig(ProtocolKind.NAPCAT, server.url("/").toString(), allowLanHttp = true, selfId = "123456")) {}
             assertTrue(adapter.getSessions().isFailure)
             repeat(2) {
                 val request = server.takeRequest()
@@ -53,11 +53,12 @@ class ProtocolAdaptersTest {
             var received: MessageEnvelope? = null
             server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
-                    webSocket.send("{\"post_type\":\"message\",\"message_type\":\"group\",\"self_id\":123,\"group_id\":456,\"user_id\":789,\"message_id\":1,\"time\":1700000000,\"message\":[{\"type\":\"text\",\"data\":{\"text\":\"你好\"}}]}")
+                    webSocket.send("{\"post_type\":\"message\",\"message_type\":\"group\",\"self_id\":999,\"group_id\":111,\"user_id\":222,\"message_id\":2,\"time\":1700000000,\"message\":[{\"type\":\"text\",\"data\":{\"text\":\"wrong account\"}}]}")
+                    webSocket.send("{\"post_type\":\"message\",\"message_type\":\"group\",\"self_id\":123456,\"group_id\":456,\"user_id\":789,\"message_id\":1,\"time\":1700000000,\"message\":[{\"type\":\"text\",\"data\":{\"text\":\"你好\"}}]}")
                 }
             }))
             val adapter = OneBotV11Adapter()
-            adapter.connect(ProtocolConfig(ProtocolKind.NAPCAT, server.url("/").toString(), server.url("/events").toString().replace("http:", "ws:"), allowLanHttp = true)) {
+            adapter.connect(ProtocolConfig(ProtocolKind.NAPCAT, server.url("/").toString(), server.url("/events").toString().replace("http:", "ws:"), allowLanHttp = true, selfId = "123456")) {
                 received = it; latch.countDown()
             }
             assertTrue(latch.await(5, TimeUnit.SECONDS))
@@ -67,6 +68,46 @@ class ProtocolAdaptersTest {
             adapter.disconnect()
         }
     }
+    @Test fun oneBotOutgoingPrivateEventUsesTargetForConversation() = runBlocking {
+        MockWebServer().use { server ->
+            val latch = CountDownLatch(1)
+            var received: MessageEnvelope? = null
+            server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    webSocket.send("{\"post_type\":\"message_sent\",\"message_type\":\"private\",\"self_id\":123456,\"target_id\":9876,\"user_id\":123456,\"message_id\":88,\"time\":1700000000,\"message\":[{\"type\":\"text\",\"data\":{\"text\":\"sent\"}}]}")
+                }
+            }))
+            val adapter = OneBotV11Adapter()
+            adapter.connect(ProtocolConfig(ProtocolKind.ONEBOT_V11, server.url("/").toString(),
+                eventWebSocketUrl = server.url("/events").toString().replace("http:", "ws:"),
+                allowLanHttp = true, selfId = "123456")) { received = it; latch.countDown() }
+            assertTrue(latch.await(5, TimeUnit.SECONDS))
+            assertEquals("private:9876", received?.sessionId)
+            assertEquals("123456", received?.senderId)
+            assertTrue(received?.isOutgoing == true)
+            adapter.disconnect()
+        }
+    }
+
+    @Test fun icqqReceivesFlatMessageSegmentsForConfiguredAccount() = runBlocking {
+        MockWebServer().use { server ->
+            val latch = CountDownLatch(1)
+            var received: MessageEnvelope? = null
+            server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    webSocket.send("{\"type\":\"new_message\",\"selfId\":\"123456\",\"groupId\":\"678\",\"message\":{\"message_id\":\"90\",\"user_id\":\"789\",\"nickname\":\"sender\",\"message\":[{\"type\":\"text\",\"text\":\"flat text\"}]}}")
+                }
+            }))
+            val adapter = IcqqWebAdapter()
+            adapter.connect(ProtocolConfig(ProtocolKind.ICQQ_WEB, server.url("/hl-icqq-web").toString(),
+                selfId = "123456", allowLanHttp = true)) { received = it; latch.countDown() }
+            assertTrue(latch.await(5, TimeUnit.SECONDS))
+            assertEquals("group:678", received?.sessionId)
+            assertEquals("flat text", received?.text)
+            adapter.disconnect()
+        }
+    }
+
     @Test fun icqqSendsFlatSegmentsAndHonorsFailure() = runBlocking {
         MockWebServer().use { server ->
             val api = CountDownLatch(1)

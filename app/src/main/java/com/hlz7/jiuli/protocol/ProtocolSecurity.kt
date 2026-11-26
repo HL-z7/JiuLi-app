@@ -17,6 +17,11 @@ object ProtocolSecurity {
     private const val KEY_ALIAS = "jiuli-protocol-v1"
 
     fun validate(config: ProtocolConfig) {
+        validateTransport(config)
+        require(config.selfId.matches(Regex("[1-9][0-9]{0,19}"))) { "请输入机器人 QQ 号，用于隔离本地消息记录" }
+    }
+
+    private fun validateTransport(config: ProtocolConfig) {
         val api = URI(config.baseUrl)
         require(api.scheme in setOf("https", "http") && !api.host.isNullOrBlank() && api.userInfo == null) { "请输入有效的 HTTP 或 HTTPS 地址" }
         if (api.scheme == "http") require(config.allowLanHttp && isLocalHost(api.host)) { "公网连接必须使用 HTTPS；HTTP 仅允许显式启用的本机或局域网地址" }
@@ -26,7 +31,6 @@ object ProtocolSecurity {
             if (ws.scheme == "ws") require(config.allowLanHttp && isLocalHost(ws.host)) { "公网事件连接必须使用 WSS" }
         }
         require(api.rawQuery == null && api.fragment == null) { "服务地址不能包含查询参数或片段；令牌请填入专用字段" }
-        if (config.kind == ProtocolKind.ICQQ_WEB) require(config.selfId.matches(Regex("[0-9]{1,20}"))) { "请输入机器人 QQ 号" }
         require(config.accessToken.length <= 4096 && config.accessToken.none { it == '\n' || it == '\r' }) { "访问令牌格式无效" }
     }
 
@@ -41,13 +45,14 @@ object ProtocolSecurity {
     fun save(context: Context, configs: List<ProtocolConfig>) {
         val array = org.json.JSONArray()
         configs.forEach { config ->
-            validate(config)
+            if (config.selfId.isBlank()) validateTransport(config) else validate(config)
             array.put(JSONObject().put("kind", config.kind.name).put("baseUrl", config.baseUrl)
                 .put("eventWebSocketUrl", config.eventWebSocketUrl).put("selfId", config.selfId).put("allowLanHttp", config.allowLanHttp)
                 .put("secret", encrypt(config.accessToken)))
         }
-        context.getSharedPreferences("protocol_connections", Context.MODE_PRIVATE).edit()
-            .putString("configs", array.toString()).apply()
+        val saved = context.getSharedPreferences("protocol_connections", Context.MODE_PRIVATE).edit()
+            .putString("configs", array.toString()).commit()
+        check(saved) { "协议配置写入磁盘失败" }
     }
 
     fun load(context: Context): List<ProtocolConfig> {

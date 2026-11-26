@@ -10,14 +10,20 @@ JiuLi 框架的 Kotlin 与 Jetpack Compose 原生 Android 控制台首版。
 - 访问令牌通过 Android Keystore AES-GCM 加密保存；公网连接仅接受 HTTPS/WSS，局域网明文连接需用户明确开启。
 - 堆内存上限可设置。Linux 运行进程由 Android 前台服务托管，应用关闭界面后仍可运行。
 
-当前消息收发以文本为主。媒体段只显示类型提示并在原始事件 JSON 保留；未实现媒体发送、NapCat 私有扩展或完整 OneBot 反向 WebSocket 服务端。OneBot 历史只缓存当前应用会话中的实时消息；icqq-web 历史从服务端读取。消息不做跨重启本地持久化。协议端需预先运行并完成账号登录，应用不会模拟 QQ 登录。
+当前消息收发以文本为主。媒体段只显示类型提示并在原始事件 JSON 保留；未实现媒体发送、NapCat 私有扩展或完整 OneBot 反向 WebSocket 服务端。消息记录会按协议端点/协议类型/机器人身份隔离，并用 Android Keystore AES-GCM 加密后保存在应用私有 SQLite；消息缓存上限为每个连接 5000 条消息或约 32 MiB 密文，单条消息不超过 256 KiB；每个会话最多展示最近 500 条。会话搜索会在本机解密缓存后匹配会话名称、编号、消息正文和发送者，因此也可命中较早消息；不会创建明文全文索引。清理操作只删除本机加密缓存，不删除服务端记录；重连读取 icqq-web 服务端历史时，已清理的消息可能再次显示。协议端需预先运行并完成账号登录，应用不会模拟 QQ 登录。
 
 ## 构建与测试
 
 需要 JDK 17、Android SDK 37 与 Gradle 9.8：
 
 ```bash
-./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
+./gradlew :app:testDebugUnitTest :app:assembleDebugAndroidTest :app:assembleDebug :app:lintDebug
+```
+
+在已启动的 Android 模拟器上安装 `app-debug.apk` 与 `app-debug-androidTest.apk` 后，可运行本地 AES-GCM/SQLite 持久化、账号隔离、重复消息去重、清理和密文篡改验证：
+
+```bash
+adb shell am instrument -w -r com.hlz7.jiuli.test/com.hlz7.jiuli.protocol.MessageHistoryStoreInstrumentation
 ```
 
 `app/build/outputs/apk/debug/app-debug.apk` 为调试构建产物。首次构建需访问 Maven 仓库；首次安装运行环境需从 Ubuntu、Termux 和 Node.js 官方地址下载数百 MB 资产，并从 GitHub 获取 JiuLi。下载或仓库网络不可用时会显示失败与日志，不会跳过校验。
