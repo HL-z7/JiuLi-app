@@ -7,6 +7,7 @@
 - **libandroid-shmem 0.7**，Termux 二进制包，Termux 元数据标注 BSD 3-Clause；完整许可文本见 `native/LICENSE-android-shmem`。对应源码标签 <https://github.com/termux/libandroid-shmem/tree/v0.7>，源码归档 `https://github.com/termux/libandroid-shmem/archive/refs/tags/v0.7.tar.gz`，SHA-256 `1e5ff8459bc0a8c229dd8a94b27d119987e09ef3414331c2b5ebfff20b98e867`。Termux 构建脚本：<https://github.com/termux/termux-packages/blob/master/packages/libandroid-shmem/build.sh>。Termux 二进制包 URL 与 SHA-256 见锁文件；重建 Termux 二进制须使用匹配的 Termux 包构建系统、脚本与相关补丁，锁文件未记录生成现有包的 Termux 仓库提交号/补丁快照。
 - **process_runner.c** 改编自 AstrBot Android 的 MIT 许可实现，版权声明及完整许可证见 `native/LICENSE-AstrBot`。
 - **Apache Commons Compress 1.27.1**，Apache-2.0，许可证正文见 `native/LICENSE-Apache-2.0`；上游 <https://github.com/apache/commons-compress/blob/rel/commons-compress-1.27.1/LICENSE.txt>。
+- **Haze 1.7.3**（`dev.chrisbanes.haze:haze`），Christopher Banes 与 Haze 项目贡献者，Apache-2.0；用于玻璃主题的背景采样与模糊。许可证正文见 `native/LICENSE-Apache-2.0`，对应上游版本 <https://github.com/chrisbanes/haze/tree/1.7.3>。
 
 上述 Termux 包的可复核发行来源是 `runtime/sources.lock.json` 所锁定、按架构列出的 `.deb` URL 与 SHA-256；脚本可校验并提取这些包。Termux 包的源码归档、版本与上游哈希见各包的 Termux `build.sh` 及上述说明。由于锁文件没有 Termux 包的源码仓库提交 ID、补丁集或构建日志，仅凭仓库当前文件不能精确复现已有 Termux `.deb`；完整复现需找到生成该锁定 `.deb` 的 Termux 仓库修订版和配套补丁后，使用 Termux 构建系统构建，再运行 `scripts/prepare_runtime.py` 组装本应用资产。不得将运行本仓库脚本描述为从上游源重建 Termux 二进制。
 
