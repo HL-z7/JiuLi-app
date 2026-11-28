@@ -38,6 +38,8 @@ import com.hlz7.jiuli.runtime.RuntimeManager
 import com.hlz7.jiuli.runtime.RuntimeService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.graphics.Color
 import com.hlz7.jiuli.ui.glass.GlassBottomBar
 import com.hlz7.jiuli.ui.glass.GlassNavItem
@@ -57,10 +59,13 @@ data class WorkspaceActions(val choose: () -> Unit, val open: () -> Unit, val sy
 fun JiuLiApp(runtime: RuntimeManager, protocols: ProtocolController, appearance: Appearance, onAppearance: (Appearance) -> Unit) {
     var page by rememberSaveable { mutableStateOf(Page.HOME) }
     var showInstall by rememberSaveable { mutableStateOf(false) }
+    var managementTab by rememberSaveable { mutableStateOf(ManagementTab.PLUGINS) }
     var showManagement by rememberSaveable { mutableStateOf(false) }
     var clearWorkspace by remember { mutableStateOf(false) }
+    var contentFocused by rememberSaveable { mutableStateOf(false) }
     var conversationOpen by rememberSaveable { mutableStateOf(false) }
-    val state by runtime.state.collectAsStateWithLifecycle()
+    val initialRuntime = remember(runtime) { runtime.state.value.copy(logs = emptyList()) }
+    val state by remember(runtime, page) { runtime.state.map { if (page == Page.ENV) it else it.copy(logs = emptyList()) }.distinctUntilChanged() }.collectAsStateWithLifecycle(initialValue = initialRuntime)
     val protocolState by protocols.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val view = LocalView.current
@@ -125,20 +130,21 @@ fun JiuLiApp(runtime: RuntimeManager, protocols: ProtocolController, appearance:
     val pageStates = rememberSaveableStateHolder()
     val duration = motionDuration(340)
     val fadeDuration = motionDuration(200)
+    fun navigate(destination: Page) { contentFocused = false; page = destination }
     val detail = page == Page.MESSAGE && conversationOpen
     val glass = LocalGlassEnabled.current
     val backdrop = LocalBackdropEnabled.current
-    BackHandler(page != Page.HOME && !detail) { page = Page.HOME }
+    BackHandler(page != Page.HOME && !detail) { if (contentFocused) contentFocused = false else navigate(Page.HOME) }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(if (backdrop) Color.Transparent else MaterialTheme.colorScheme.background)) {
         val wide = maxWidth >= 840.dp
         Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
-            if (wide) NavigationRail(containerColor = MaterialTheme.colorScheme.surface,
+            if (wide && !contentFocused) NavigationRail(containerColor = MaterialTheme.colorScheme.surface,
                 modifier = Modifier.width(88.dp).fillMaxHeight(), header = {
                     BrandMark(Modifier.padding(top = 6.dp, bottom = 10.dp))
                 }) {
                 Page.entries.forEach { item ->
-                    NavigationRailItem(selected = page == item, onClick = { page = item },
+                    NavigationRailItem(selected = page == item, onClick = { navigate(item) },
                         icon = { Icon(item.icon, item.title, Modifier.size(22.dp)) }, label = { Text(item.title) },
                         modifier = Modifier.height(58.dp))
                 }
@@ -148,7 +154,7 @@ fun JiuLiApp(runtime: RuntimeManager, protocols: ProtocolController, appearance:
                 containerColor = if (backdrop) Color.Transparent else MaterialTheme.colorScheme.background,
                 snackbarHost = { SnackbarHost(snackbar) },
                 topBar = {
-                    if (!detail || wide) TopAppBar(
+                    if (!detail && !contentFocused && page in setOf(Page.HOME, Page.SETTINGS)) TopAppBar(
                         title = {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 BrandMark()
@@ -166,16 +172,14 @@ fun JiuLiApp(runtime: RuntimeManager, protocols: ProtocolController, appearance:
                     )
                 },
                 bottomBar = {
-                    if (!wide) AnimatedVisibility(visible = !detail,
-                        enter = expandVertically(tween(fadeDuration)) + fadeIn(tween(fadeDuration)),
-                        exit = shrinkVertically(tween(fadeDuration)) + fadeOut(tween(fadeDuration))) {
-                        if (glass) GlassBottomBar(Page.entries.map { GlassNavItem(it.title, it.icon) }, page.ordinal, { page = Page.entries[it] })
+                    if (!wide && !detail && !contentFocused) {
+                        if (glass) GlassBottomBar(Page.entries.map { GlassNavItem(it.title, it.icon) }, page.ordinal, { navigate(Page.entries[it]) })
                         else Surface(shadowElevation = 5.dp) {
                             NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
                                 Page.entries.forEach { item ->
                                     val selected = page == item
                                     val scale by animateFloatAsState(if (selected) 1.08f else 1f, tween(duration), label = "navigation-icon")
-                                    NavigationBarItem(selected = selected, onClick = { page = item },
+                                    NavigationBarItem(selected = selected, onClick = { navigate(item) },
                                         icon = { Icon(item.icon, null, Modifier.size(23.dp).scale(scale)) },
                                         label = { Text(item.title, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal) },
                                         colors = NavigationBarItemDefaults.colors(
@@ -192,33 +196,24 @@ fun JiuLiApp(runtime: RuntimeManager, protocols: ProtocolController, appearance:
                 },
             ) { insets ->
                 Box(Modifier.padding(insets).consumeWindowInsets(insets).fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-                    AnimatedContent(page, modifier = Modifier.widthIn(max = 1200.dp).fillMaxSize(),
-                        transitionSpec = {
-                            val direction = if (targetState.ordinal >= initialState.ordinal) 1 else -1
-                            ((fadeIn(tween(fadeDuration, delayMillis = fadeDuration / 4)) +
-                                slideInHorizontally(tween(duration, easing = FastOutSlowInEasing)) { direction * it / 10 }) togetherWith
-                                (fadeOut(tween(fadeDuration / 2)) +
-                                    slideOutHorizontally(tween(duration)) { -direction * it / 14 }))
-                                .using(SizeTransform(clip = false))
-                        }, label = "page-transition") { destination ->
-                        pageStates.SaveableStateProvider(destination.name) {
-                            when (destination) {
-                                Page.HOME -> HomeScreen(state, protocolState, start, stop, prepareInstall,
-                                    { page = Page.ENV }, { page = Page.MESSAGE }, { page = Page.FILES }, restart,
-                                    { showManagement = true })
-                                Page.ENV -> EnvironmentScreen(state, runtime, prepareInstall, start, stop, restart, workspaceActions)
-                                Page.MESSAGE -> MessagesScreen(protocolState, protocols) { conversationOpen = it }
-                                Page.FILES -> FilesScreen(state, runtime, workspaceActions)
-                                Page.SETTINGS -> SettingsScreen(state, protocolState, appearance, onAppearance, runtime::setHeap,
-                                    workspaceActions, { page = Page.MESSAGE }, openDocs)
-                            }
+                    pageStates.SaveableStateProvider(page.name) {
+                        when (page) {
+                            Page.HOME -> HomeScreen(state, protocolState, start, stop, prepareInstall,
+                                { navigate(Page.ENV) }, { navigate(Page.MESSAGE) }, { navigate(Page.FILES) }, restart,
+                                { managementTab = it; showManagement = true }, runtime)
+                            Page.ENV -> EnvironmentScreen(state, runtime, prepareInstall, start, stop, restart, workspaceActions,
+                                contentFocused) { contentFocused = it }
+                            Page.MESSAGE -> MessagesScreen(protocolState, protocols) { conversationOpen = it }
+                            Page.FILES -> FilesScreen(state, runtime, workspaceActions, contentFocused) { contentFocused = it }
+                            Page.SETTINGS -> SettingsScreen(state, protocolState, appearance, onAppearance, runtime::setHeap,
+                                workspaceActions, { navigate(Page.MESSAGE) }, openDocs)
                         }
                     }
                 }
             }
         }
     }
-    if (showManagement) ManagementScreen(runtime, protocols) { showManagement = false }
+    if (showManagement) ManagementScreen(runtime, protocols, managementTab) { showManagement = false }
     if (showInstall) InstallSheet(state, workspaceActions.choose, onDismiss = { showInstall = false }, onInstall = {
         showInstall = false
         RuntimeService.request(context, RuntimeService.ACTION_INSTALL)

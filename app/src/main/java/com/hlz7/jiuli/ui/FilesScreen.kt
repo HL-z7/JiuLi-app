@@ -6,6 +6,8 @@ import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -24,6 +26,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -37,182 +40,122 @@ import com.hlz7.jiuli.runtime.RuntimeFiles
 import kotlinx.coroutines.CancellationException
 
 @Composable
-fun FilesScreen(state: RuntimeState, runtime: RuntimeManager, actions: WorkspaceActions) {
-    val compact = isCompactHeight()
+fun FilesScreen(state: RuntimeState, runtime: RuntimeManager, actions: WorkspaceActions,
+                focused: Boolean = false, onFocus: (Boolean) -> Unit = {}) {
     val context = LocalContext.current
+    val focus = LocalFocusManager.current
     val repository = remember { RuntimeFiles(context) }
     var shared by rememberSaveable { mutableStateOf(state.workspaceName != null) }
     var path by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
-    var loadedPath by remember { mutableStateOf<List<String>>(emptyList()) }
     var query by rememberSaveable { mutableStateOf("") }
-    var refresh by remember { mutableIntStateOf(0) }
     var files by remember { mutableStateOf(emptyList<WorkspaceFile>()) }
+    var refresh by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var preview by remember { mutableStateOf<WorkspaceFile?>(null) }
-    var selectedWorkspace by rememberSaveable { mutableStateOf(state.workspacePath) }
-    LaunchedEffect(state.workspacePath) {
-        if (selectedWorkspace != state.workspacePath) {
-            path = emptyList(); query = ""; selectedWorkspace = state.workspacePath
-            shared = state.workspaceName != null
-        }
-    }
-    LaunchedEffect(path.toList(), shared, state.workspacePath, state.workspaceLastSyncAt, state.installed, refresh) {
-        if (shared && state.workspaceName == null) { files = emptyList(); return@LaunchedEffect }
-        loading = true
-        error = null
-        try {
-            val loaded = repository.list(path.toList(), shared)
-            loadedPath = path.toList()
-            files = loaded
-        }
+    var menu by remember { mutableStateOf(false) }
+    var folderSettings by remember { mutableStateOf(false) }
+    var sort by rememberSaveable { mutableIntStateOf(0) }
+    var grid by rememberSaveable { mutableStateOf(false) }
+    var hidden by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(path.toList(), shared, state.workspacePath, state.workspaceLastSyncAt, refresh) {
+        loading = true; error = null
+        try { files = repository.list(path.toList(), shared) }
         catch (cancelled: CancellationException) { throw cancelled }
-        catch (failure: Exception) {
-            error = failure.message ?: "无法读取文件夹"
-            loadedPath = path.toList()
-            files = emptyList()
-        }
+        catch (failure: Exception) { error = failure.message; files = emptyList() }
         finally { loading = false }
     }
-    BackHandler(path.isNotEmpty() && preview == null) { path = path.dropLast(1); query = "" }
-    Column(Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 14.dp)) {
-        PageIntro("框架文件", "运行目录与共享副本 · 全屏代码编辑。") {
-            IconButton(onClick = { refresh++ }, enabled = !loading) { Icon(Icons.Rounded.Refresh, "刷新文件列表") }
+    BackHandler(path.isNotEmpty() || focused) {
+        if (path.isNotEmpty()) { path = path.dropLast(1); query = "" } else onFocus(false)
+    }
+    fun open(file: WorkspaceFile) {
+        focus.clearFocus()
+        if (file.isDirectory) { path = path + file.name; query = "" }
+        else if (isTextFile(file.name)) context.startActivity(Intent(context, EditorActivity::class.java)
+            .putStringArrayListExtra("path", ArrayList(path + file.name)).putExtra("shared", shared))
+        else preview = file
+    }
+    val filtered = files.filter { it.name.contains(query, true) && (hidden || !it.name.startsWith('.')) }.sortedWith(
+        compareByDescending<WorkspaceFile> { it.isDirectory }.thenComparator { a, b -> when (sort) {
+            1 -> b.modifiedAt.compareTo(a.modifiedAt); 2 -> b.size.compareTo(a.size); else -> a.name.lowercase().compareTo(b.name.lowercase())
+        } })
+    Column(Modifier.fillMaxSize()) {
+        WorkspaceHeader("文件", if (shared) state.workspacePath ?: "尚未选择共享目录" else "本机运行目录") {
+            IconButton(onClick = { onFocus(!focused) }) { Icon(if (focused) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen, "切换文件专注模式") }
+            Box {
+                IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "文件浏览选项") }
+                DropdownMenu(menu, { menu = false }) {
+                    DropdownMenuItem(text = { Text("共享目录设置") }, onClick = { folderSettings = true; menu = false })
+                    DropdownMenuItem(text = { Text("刷新目录") }, onClick = { refresh++; menu = false })
+                    listOf("按名称", "按修改时间", "按大小").forEachIndexed { index, title ->
+                        DropdownMenuItem(text = { Text(title + if (sort == index) " ✓" else "") }, onClick = { sort = index; menu = false })
+                    }
+                    DropdownMenuItem(text = { Text(if (hidden) "隐藏点号文件" else "显示隐藏文件") }, onClick = { hidden = !hidden; menu = false })
+                    DropdownMenuItem(text = { Text(if (grid) "列表显示" else "网格显示") }, onClick = { grid = !grid; menu = false })
+                }
+            }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(!shared, { shared = false; path = emptyList(); query = "" }, label = { Text("运行目录") })
-            FilterChip(shared, { shared = true; path = emptyList(); query = "" }, label = { Text("共享目录") })
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(!shared, { shared = false; path = emptyList() }, { Text("运行目录") })
+            FilterChip(shared, { shared = true; path = emptyList() }, { Text("共享目录") })
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = actions.sync, enabled = state.workspaceName != null && !state.running && !state.busy) { Icon(Icons.Rounded.Sync, "同步文件") }
         }
-        if (shared && state.workspaceName == null) {
-            EmptyPanel(Icons.Rounded.FolderOpen, "给 JiuLi 一个自己的文件夹",
-                "通过系统选择器授权一个目录。安装和同步后的文件，也能在质感文件等应用中直接查看。",
-                action = {
-                    ActionButton("选择文件夹", Icons.Rounded.CreateNewFolder, actions.choose,
-                        enabled = !state.running && !state.busy)
-                }, modifier = Modifier.weight(1f))
-        } else {
-            Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(20.dp)) {
-                if (compact) Row(Modifier.fillMaxWidth().padding(start = 13.dp, end = 5.dp, top = 3.dp, bottom = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                    Icon(Icons.Rounded.FolderShared, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(if (shared) state.workspacePath.orEmpty() else "应用内部 · /root/jiuli", style = MaterialTheme.typography.bodySmall,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(if (!shared) "直接查看本机框架文件" else if (state.running) "上次同步的副本" else state.workspaceStatus,
-                            style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    IconButton(onClick = actions.sync, enabled = state.workspaceName != null && state.installed && !state.running && !state.busy) {
-                        Icon(Icons.Rounded.Sync, "同步文件", Modifier.size(20.dp))
-                    }
-                    IconButton(onClick = if (shared) actions.open else actions.choose) {
-                        Icon(if (shared) Icons.AutoMirrored.Rounded.OpenInNew else Icons.Rounded.FolderShared,
-                            if (shared) "在外部文件管理器打开" else "选择共享文件夹", Modifier.size(20.dp))
-                    }
-                } else {
-                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Icon(Icons.Rounded.FolderShared, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
-                            Text(if (shared) state.workspacePath.orEmpty() else "应用内部 · /root/jiuli", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            IconButton(onClick = if (shared) actions.open else actions.choose, modifier = Modifier.size(32.dp)) {
-                                Icon(if (shared) Icons.AutoMirrored.Rounded.OpenInNew else Icons.Rounded.FolderShared,
-                                    if (shared) "在外部文件管理器打开" else "选择共享文件夹", Modifier.size(18.dp))
-                            }
-                        }
-                        Text(if (!shared) "文本文件使用全屏编辑器；停止框架后可保存。"
-                            else if (state.running) "服务运行中 · 这里显示上次同步的副本" else state.workspaceStatus,
-                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(onClick = actions.sync, enabled = state.workspaceName != null && state.installed && !state.running && !state.busy) {
-                                Icon(Icons.Rounded.Sync, null, Modifier.size(17.dp)); Spacer(Modifier.width(6.dp)); Text("同步文件")
-                            }
-                            TextButton(onClick = actions.choose, enabled = !state.running && !state.busy) { Text(if (shared) "更换目录" else "共享设置") }
-                        }
+        Row(Modifier.fillMaxWidth().height(36.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { path = path.dropLast(1); query = "" }, enabled = path.isNotEmpty()) { Icon(Icons.Rounded.ArrowUpward, "上一级目录", Modifier.size(18.dp)) }
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { path = emptyList() }) { Text("JiuLi") }
+                path.forEachIndexed { index, name ->
+                    Icon(Icons.Rounded.ChevronRight, null, Modifier.size(14.dp))
+                    TextButton(onClick = { path = path.take(index + 1) }) { Text(name, maxLines = 1) }
+                }
+            }
+            Text("${filtered.size} 项", Modifier.padding(end = 8.dp), style = MaterialTheme.typography.labelSmall)
+        }
+        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), singleLine = true,
+            placeholder = { Text("搜索当前目录") }, leadingIcon = { Icon(Icons.Rounded.Search, null) }, shape = RoundedCornerShape(14.dp))
+        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        error?.let { ErrorNotice(it, Modifier.padding(12.dp)) }
+        if (shared && state.workspaceName == null) EmptyPanel(Icons.Rounded.FolderShared, "选择共享目录", "数据和插件可通过外部文件管理器查看。",
+            action = { Button(onClick = actions.choose) { Text("选择文件夹") } }, modifier = Modifier.weight(1f))
+        else if (filtered.isEmpty() && !loading) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text(if (query.isBlank()) "这个目录为空" else "没有匹配文件") }
+        else if (grid) LazyVerticalGrid(GridCells.Adaptive(140.dp), Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(8.dp)) {
+            items(filtered.size, key = { filtered[it].name }) { index ->
+                val file = filtered[index]
+                Surface(onClick = { open(file) }, enabled = !loading, color = MaterialTheme.colorScheme.surface.copy(alpha = .55f), modifier = Modifier.padding(4.dp), shape = RoundedCornerShape(16.dp)) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(if (file.isDirectory) Icons.Rounded.Folder else Icons.AutoMirrored.Rounded.InsertDriveFile, null, Modifier.size(30.dp), tint = MaterialTheme.colorScheme.primary)
+                        Text(file.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                        Text(if (file.isDirectory) "文件夹" else formatBytes(file.size), style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }
-            state.workspaceError?.let { ErrorNotice(it) }
-            val breadcrumbs: @Composable (Modifier) -> Unit = { modifier ->
-                Row(modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { path = emptyList(); query = "" }) { Text("JiuLi") }
-                    path.forEachIndexed { index, part ->
-                        Icon(Icons.Rounded.ChevronRight, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        TextButton(onClick = { path = path.take(index + 1); query = "" }) { Text(part) }
+        } else LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 8.dp)) {
+            items(filtered, key = { it.name }) { file ->
+                Surface(onClick = { open(file) }, enabled = !loading, color = MaterialTheme.colorScheme.surface.copy(alpha = .4f)) {
+                    Row(Modifier.fillMaxWidth().heightIn(min = if (LocalAppearance.current.compactLists) 62.dp else 78.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Icon(if (file.isDirectory) Icons.Rounded.Folder else Icons.AutoMirrored.Rounded.InsertDriveFile, null, Modifier.size(26.dp), tint = MaterialTheme.colorScheme.primary)
+                        Column(Modifier.weight(1f)) {
+                            Text(file.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text((if (file.isDirectory) "文件夹" else formatBytes(file.size)) + if (file.modifiedAt > 0) " · ${formatTime(file.modifiedAt, "MM-dd HH:mm")}" else "",
+                                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Icon(Icons.Rounded.ChevronRight, null, Modifier.size(18.dp))
                     }
                 }
-            }
-            val search: @Composable (Modifier) -> Unit = { modifier ->
-                OutlinedTextField(query, { query = it }, modifier, singleLine = true,
-                    leadingIcon = { Icon(Icons.Rounded.Search, null) }, placeholder = { Text("筛选当前目录…") },
-                    shape = RoundedCornerShape(16.dp))
-            }
-            if (compact) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                breadcrumbs(Modifier.weight(1f))
-                search(Modifier.weight(1f))
-            } else {
-                breadcrumbs(Modifier.fillMaxWidth())
-                search(Modifier.fillMaxWidth())
-            }
-            error?.let { ErrorNotice(it) }
-            if (loading && files.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-            else {
-                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                val duration = motionDuration(230)
-                AnimatedContent(loadedPath to files, contentKey = { it.first }, modifier = Modifier.weight(1f), transitionSpec = {
-                    val direction = if (targetState.first.size >= initialState.first.size) 1 else -1
-                    (fadeIn(tween(duration)) + slideInHorizontally(tween(duration)) { direction * it / 15 }) togetherWith fadeOut(tween(duration / 2))
-                }, label = "file-directory") { (directoryPath, directoryFiles) ->
-                    val filtered = directoryFiles.filter { it.name.contains(query, ignoreCase = true) }
-                    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 22.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (directoryPath.isNotEmpty()) item {
-                            TextButton(onClick = { path = directoryPath.dropLast(1); query = "" }) {
-                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, null, Modifier.size(17.dp))
-                                Spacer(Modifier.width(7.dp)); Text("返回上一级")
-                            }
-                        }
-                        if (filtered.isEmpty()) item {
-                            EmptyPanel(Icons.Rounded.FolderOpen, if (query.isEmpty()) "这个目录还没有文件" else "没有匹配的文件",
-                                if (!state.installed) "安装完成后将导出初始配置；也可以先在这里放入已有文件。"
-                                else "停止服务后点击「同步文件」，或在外部文件管理器中添加。")
-                        }
-                        items(filtered, key = { it.uri.toString() }) { file ->
-                            Surface(onClick = {
-                                if (file.isDirectory) { path = directoryPath + file.name; query = "" }
-                                else if (isTextFile(file.name)) context.startActivity(Intent(context, EditorActivity::class.java)
-                                    .putStringArrayListExtra("path", ArrayList(directoryPath + file.name)).putExtra("shared", shared))
-                                else preview = file
-                            }, enabled = !loading, color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.animateItem(fadeInSpec = tween(motionDuration(160)),
-                                    placementSpec = tween(motionDuration(260)), fadeOutSpec = tween(motionDuration(120)))) {
-                                Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(13.dp)) {
-                                    IconTile(if (file.isDirectory) Icons.Rounded.Folder else Icons.AutoMirrored.Rounded.InsertDriveFile,
-                                        tint = if (file.isDirectory) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
-                                        container = if (file.isDirectory) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer)
-                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(file.name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                        val description = if (directoryPath.isEmpty()) when (file.name) {
-                                            "config" -> "框架与账号配置"
-                                            "data" -> "运行数据与持久化文件"
-                                            "plugins" -> "插件目录与插件配置"
-                                            else -> "文件夹"
-                                        } else if (file.isDirectory) "文件夹" else formatBytes(file.size)
-                                        Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                    Icon(if (file.isDirectory) Icons.Rounded.ChevronRight else Icons.Rounded.Visibility, null,
-                                        Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                        }
-                    }
-                }
+                HorizontalDivider(Modifier.padding(start = 54.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .3f))
             }
         }
     }
-    preview?.let { file ->
-        FilePreview(file, path + file.name, repository, shared, onDismiss = { preview = null })
+    preview?.let { file -> FilePreview(file, path + file.name, repository, shared) { preview = null } }
+    if (folderSettings) Dialog(onDismissRequest = { folderSettings = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxWidth().padding(16.dp), color = MaterialTheme.colorScheme.background, shape = RoundedCornerShape(24.dp)) {
+            Column(Modifier.padding(16.dp)) {
+                Row { Text("共享目录设置", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge); IconButton(onClick = { folderSettings = false }) { Icon(Icons.Rounded.Close, "关闭共享设置") } }
+                WorkspaceCard(state, actions)
+            }
+        }
     }
 }
 

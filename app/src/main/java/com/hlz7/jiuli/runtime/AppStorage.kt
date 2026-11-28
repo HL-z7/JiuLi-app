@@ -7,10 +7,16 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.FileVisitResult
+import java.nio.file.Path
+import java.nio.file.attribute.BasicFileAttributes
 
 data class StorageBucket(val id: String, val name: String, val description: String, val bytes: Long, val defaultSelected: Boolean = false)
 
 class AppStorage(context: Context) {
+    var skippedEntries: Int = 0
+        private set
     private val app = context.applicationContext
     private val runtime = RuntimeManager.get(app)
     private fun targets(): Map<String, List<File>> = mapOf(
@@ -26,6 +32,7 @@ class AppStorage(context: Context) {
         },
     )
     suspend fun inspect(): Pair<Long, List<StorageBucket>> = withContext(Dispatchers.IO) {
+        skippedEntries = 0
         val groups = targets()
         val definitions = listOf(
             Triple("downloads", "安装包与下载缓存", "可重新下载，不删除已安装环境"),
@@ -76,14 +83,31 @@ class AppStorage(context: Context) {
         if (!file.exists() || Files.isSymbolicLink(file.toPath())) return 0
         if (file.isFile) return file.length()
         var total = 0L
-        Files.walk(file.toPath()).use { stream ->
-            val iterator = stream.iterator()
-            var entries = 0
-            while (iterator.hasNext() && entries++ < 500_000) {
-                val path = iterator.next()
-                if (!Files.isSymbolicLink(path) && Files.isRegularFile(path)) total += Files.size(path)
+        // Linux rootfs contains mount points and unreadable directories. A single denial must
+        // not discard all the independently readable cache categories.
+        var entries = 0
+        try {
+            Files.walkFileTree(file.toPath(), object : SimpleFileVisitor<Path>() {
+                override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult =
+                    if (++entries > 500_000) FileVisitResult.TERMINATE else FileVisitResult.CONTINUE
+                override fun visitFile(path: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    if (attrs.isRegularFile) total += attrs.size()
+                    return if (++entries > 500_000) FileVisitResult.TERMINATE else FileVisitResult.CONTINUE
+                }
+                override fun visitFileFailed(path: Path, failure: java.io.IOException): FileVisitResult {
+                    skippedEntries++
+                    return FileVisitResult.CONTINUE
+                }
+                override fun postVisitDirectory(dir: Path, failure: java.io.IOException?): FileVisitResult {
+                    if (failure != null) skippedEntries++
+                    return FileVisitResult.CONTINUE
+                }
+            })
+        } catch (_: java.io.IOException) {
+            skippedEntries++
+        } catch (_: SecurityException) {
+            skippedEntries++
             }
-        }
         return total
     }
     private object ChatMediaHolder {

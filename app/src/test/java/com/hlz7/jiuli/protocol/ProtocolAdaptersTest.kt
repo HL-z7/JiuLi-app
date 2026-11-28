@@ -15,6 +15,20 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class ProtocolAdaptersTest {
+    @Test fun icqqHistoryPreviewUsesStructuredMediaInsteadOfRawFileHashes() = runBlocking {
+        MockWebServer().use { server ->
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse =
+                    if (request.path == "/hl-icqq-web-ws") MockResponse().withWebSocketUpgrade(object : WebSocketListener() {})
+                    else MockResponse().setBody("""{"messages":[{"message_id":"1","user_id":"789","nickname":"Tester","time":1700000000,"raw_message":"{image:private-file-hash}","message":[{"type":"image","file":"private-file-hash"}]}]}""")
+            }
+            val adapter = IcqqWebAdapter()
+            adapter.connect(ProtocolConfig(ProtocolKind.ICQQ_WEB, server.url("/hl-icqq-web").toString(),
+                allowLanHttp = true, selfId = "123")) {}
+            assertEquals("[图片]", adapter.getHistory("group:456", true).getOrThrow().single().text)
+            adapter.disconnect()
+        }
+    }
     @Test fun oneBotSendsTextAsStandardArrayWithoutCqInjection() = runBlocking {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setBody("{\"status\":\"ok\",\"retcode\":0,\"data\":{\"message_id\":123}}"))

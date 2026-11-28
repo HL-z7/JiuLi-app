@@ -1,4 +1,5 @@
 import { basicSetup } from "codemirror";
+import { indentUnit } from "@codemirror/language";
 import { EditorState, Compartment } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { undo, redo, selectAll, indentWithTab } from "@codemirror/commands";
@@ -44,12 +45,14 @@ const view = new EditorView({
       basicSetup, language, keymap.of([indentWithTab]),
       search({ top: true }),
       theme.of(initial.dark ? oneDark : []),
-      EditorView.lineWrapping,
+      initial.wrap === false ? [] : EditorView.lineWrapping,
+      EditorState.tabSize.of(initial.tabSize || 2),
+      indentUnit.of(" ".repeat(initial.tabSize || 2)),
       EditorView.theme({
-        "&": { height: "100%", fontSize: "14px" },
+        "&": { height: "100%", fontSize: `${initial.fontSize || 14}px` },
         ".cm-scroller": { overflow: "auto", fontFamily: "monospace" },
         ".cm-content": { paddingBottom: "40px" },
-        ".cm-search": { padding: "10px", fontSize: "14px" },
+        ".cm-search": { padding: "10px", fontSize: `${initial.fontSize || 14}px` },
       }),
       EditorView.updateListener.of((update) => {
         if (!update.docChanged) return;
@@ -95,7 +98,7 @@ window.JiuLiEditor = {
             ["md", "markdown"].includes(extension) ? "markdown" : "";
           if (!parser) throw new Error("该文件类型支持编辑与高亮，格式化请使用外部编辑器。");
           formatted = await prettier.format(value, {
-            parser, tabWidth: 2,
+            parser, tabWidth: initial.tabSize || 2,
             plugins: [babelPlugin, estreePlugin, typescriptPlugin, yamlPlugin, postcssPlugin, htmlPlugin, markdownPlugin],
           });
         }
@@ -106,3 +109,6 @@ window.JiuLiEditor = {
   },
 };
 JiuLi.ready(view.state.doc.lines, view.state.doc.length);
+
+window.addEventListener("resize",()=>view.requestMeasure());
+requestAnimationFrame(()=>view.requestMeasure());

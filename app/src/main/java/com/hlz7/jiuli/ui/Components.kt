@@ -36,6 +36,19 @@ import com.hlz7.jiuli.ui.glass.GlassContainer
 val CardShape = RoundedCornerShape(24.dp)
 
 @Composable
+fun WorkspaceHeader(title: String, subtitle: String? = null, actions: @Composable RowScope.() -> Unit = {}) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            subtitle?.let { Text(it, style = MaterialTheme.typography.labelSmall, maxLines = 1,
+                overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+        actions()
+    }
+}
+
+@Composable
 fun isCompactHeight(): Boolean {
     val height = LocalWindowInfo.current.containerSize.height
     return with(LocalDensity.current) { height.toDp() } < 550.dp

@@ -404,7 +404,7 @@ class IcqqWebAdapter : BaseProtocolAdapter() {
                     if (target.isNotBlank()) remember(MessageEnvelope(msg.optString("message_id", msg.optString("msg_idx")),
                         "${if (group) "group" else "private"}:$target", userId,
                         msg.optString("nickname").ifBlank { msg.optString("sender_name") },
-                        msg.optString("raw_message").ifBlank { flattenSegments(msg.optJSONArray("message")) },
+                        MessageContent.preview(msg),
                         msg.optBoolean("me") || msg.optBoolean("is_bot") || userId == selfId,
                         normalizedTime(msg.optLong("timestamp", msg.optLong("time"))),
                         JSONObject(msg.toString()).apply {
@@ -491,7 +491,7 @@ class IcqqWebAdapter : BaseProtocolAdapter() {
                 (0 until messages.length()).mapNotNull { index ->
                     val msg = messages.optJSONObject(index) ?: return@mapNotNull null
                     MessageEnvelope(msg.optString("message_id", msg.optString("msg_idx")), sessionId,
-                        msg.optString("user_id"), msg.optString("nickname"), msg.optString("raw_message").ifBlank { flattenSegments(msg.optJSONArray("message")) },
+                        msg.optString("user_id"), msg.optString("nickname"), MessageContent.preview(msg),
                         msg.optBoolean("me") || msg.optBoolean("is_bot"), normalizedTime(msg.optLong("timestamp", msg.optLong("time"))),
                         JSONObject(msg.toString()).apply {
                             val segments = msg.optJSONArray("message") ?: msg.optJSONArray("segments")

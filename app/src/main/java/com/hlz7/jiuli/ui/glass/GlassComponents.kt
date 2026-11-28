@@ -68,7 +68,8 @@ private fun GlassSurface(
     val entrance = animateFloatAsState(if (entered) 1f else 0f,
         tween(if (motion) tokens.enterMillis else 0), label = "glass-entry")
     val shape = remember(pill, radius) { if (pill) CircleShape else RoundedCornerShape(radius) }
-    val realBlur = Build.VERSION.SDK_INT >= 31 && source?.blurEnabled == true && tokens.blurRadius.value > 0f
+    val realBlur = Build.VERSION.SDK_INT >= 31 && source?.blurEnabled == true && tokens.blurRadius.value > 0f &&
+        (tokens.blurCards || radius == tokens.barRadius || pill)
     // Real backdrop sampling uses the source-state overload, not Modifier.blur()/content blur.
     // API < 31, disabled blur, or a missing host use the explicit opaque fallback.
     val style = remember(tokens, colors) {
@@ -77,7 +78,7 @@ private fun GlassSurface(
             fallbackTint = HazeTint(colors.glass.copy(alpha = tokens.fallbackOpacity)))
     }
     val frosting = if (realBlur) Modifier.hazeEffect(state = source, style = style)
-        else Modifier.background(colors.glass.copy(alpha = tokens.fallbackOpacity))
+        else Modifier.background(colors.glass.copy(alpha = if (source?.blurEnabled == true) tokens.glassOpacity else tokens.fallbackOpacity))
     val interaction = if (onClick == null) Modifier else Modifier.clickable(
         interactionSource = interactions, indication = LocalIndication.current,
         enabled = enabled, role = Role.Button, onClick = onClick,

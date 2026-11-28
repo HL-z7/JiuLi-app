@@ -3,6 +3,7 @@ package com.hlz7.jiuli.ui
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -21,95 +22,100 @@ import com.hlz7.jiuli.protocol.ProtocolUiState
 import com.hlz7.jiuli.runtime.RuntimeState
 import kotlin.math.roundToInt
 
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.activity.compose.BackHandler
+private enum class SettingPage(val label: String) { APPEARANCE("外观与动效"), CHAT("消息与列表"), EDITOR("编辑器与终端"), STORAGE("存储管理"), UPDATES("App 更新与下载源"), WORKSPACE("共享目录"), RUNTIME("运行设置") }
+
 @Composable
 fun SettingsScreen(state: RuntimeState, protocols: ProtocolUiState, appearance: Appearance, onAppearance: (Appearance) -> Unit,
                    onHeap: (Int) -> Unit, workspace: WorkspaceActions, onMessages: () -> Unit, onDocs: () -> Unit) {
+    var selected by rememberSaveable { mutableStateOf<SettingPage?>(null) }
     val context = LocalContext.current
     val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp, 0.dp, 20.dp, 24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        item { PageIntro("设成你喜欢的样子", "外观、存储与运行偏好。") }
-        item {
-            Panel {
-                SectionHeading("外观", "使用 Android 原生组件与手势")
-                Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    ThemeMode.entries.forEach { mode ->
-                        FilterChip(appearance.theme == mode, { onAppearance(appearance.copy(theme = mode)) },
-                            label = { Text(mode.label) }, modifier = Modifier.weight(1f),
-                            leadingIcon = {
-                                Icon(when (mode) {
-                                    ThemeMode.SYSTEM -> Icons.Rounded.BrightnessAuto
-                                    ThemeMode.LIGHT -> Icons.Rounded.LightMode
-                                    ThemeMode.DARK -> Icons.Rounded.DarkMode
-                                }, null, Modifier.size(16.dp))
-                            })
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item { WorkspaceHeader("设置", "JiuLi $version") }
+        item { SectionHeading("显示与交互") }
+        item { LinkRow(Icons.Rounded.Palette, "外观与动效", "背景裁剪、配色、磨砂、性能选项", { selected = SettingPage.APPEARANCE }) }
+        item { LinkRow(Icons.Rounded.Forum, "消息与列表", "文字大小、列表密度、头像与消息预览", { selected = SettingPage.CHAT }) }
+        item { LinkRow(Icons.Rounded.Code, "编辑器与终端", "字体大小、自动换行和缩进", { selected = SettingPage.EDITOR }) }
+        item { SectionHeading("运行与维护") }
+        item { LinkRow(Icons.Rounded.Storage, "存储管理", "按类别查看大小与选择清理", { selected = SettingPage.STORAGE }) }
+        item { LinkRow(Icons.Rounded.SystemUpdate, "App 更新与下载源", "独立仓库、私库密钥、GitHub 下载代理", { selected = SettingPage.UPDATES }) }
+        item { LinkRow(Icons.Rounded.FolderShared, "共享目录", state.workspacePath ?: "选择可供外部文件管理器查看的目录", { selected = SettingPage.WORKSPACE }) }
+        item { LinkRow(Icons.Rounded.Memory, "运行设置", "Node.js 堆内存上限", { selected = SettingPage.RUNTIME }) }
+        item { LinkRow(Icons.Rounded.ManageAccounts, "协议连接", "${protocols.configs.size} 个已保存连接", onMessages) }
+        item { LinkRow(Icons.AutoMirrored.Rounded.HelpOutline, "帮助文档", "安装、协议与使用说明", onDocs) }
+    }
+    selected?.let { page ->
+        SettingsDetail(page.label, { selected = null }) {
+            when (page) {
+                SettingPage.APPEARANCE -> {
+                    Panel {
+                        SectionHeading("主题模式")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { ThemeMode.entries.forEach { mode -> FilterChip(appearance.theme == mode, { onAppearance(appearance.copy(theme = mode)) }, { Text(mode.label) }) } }
+                        SettingSwitch("减少动效", "关闭进入和按压动画", appearance.reduceMotion) { onAppearance(appearance.copy(reduceMotion = it)) }
+                        SettingSwitch("流动背景", "开启会增加持续绘制；默认静态渐变", appearance.animateBackground) { onAppearance(appearance.copy(animateBackground = it)) }
+                        SettingSwitch("卡片背景模糊", "默认仅小面积玻璃控件模糊，列表使用轻量半透明", appearance.blurCards) { onAppearance(appearance.copy(blurCards = it)) }
                     }
+                    AppearancePanel(appearance, onAppearance)
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("减少动效", style = MaterialTheme.typography.titleSmall)
-                        Text("关闭页面滑动与界面过渡", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Switch(appearance.reduceMotion, { onAppearance(appearance.copy(reduceMotion = it)) })
+                SettingPage.CHAT -> Panel {
+                    SectionHeading("会话列表")
+                    SettingSwitch("紧凑列表", "减少行高，让一屏显示更多会话和文件", appearance.compactLists) { onAppearance(appearance.copy(compactLists = it)) }
+                    SettingSwitch("显示头像", "会话列表中显示头像区域", appearance.showAvatars) { onAppearance(appearance.copy(showAvatars = it)) }
+                    SettingSwitch("显示消息摘要", "在会话名称下显示最近消息", appearance.showPreviews) { onAppearance(appearance.copy(showPreviews = it)) }
+                    SizePreference("聊天字号", appearance.chatFontSize, 12..20) { onAppearance(appearance.copy(chatFontSize = it)) }
                 }
-            }
-        }
-        item { SectionHeading("存储与运行") }
-        item { AppearancePanel(appearance, onAppearance) }
-        item { WorkspaceCard(state, workspace) }
-        item { StoragePanel() }
-        item { AppUpdatePanel() }
-        item {
-            Panel {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    IconTile(Icons.Rounded.Memory)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Node.js 内存上限", style = MaterialTheme.typography.titleMedium)
-                        Text("下次启动服务时生效", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                SettingPage.EDITOR -> Panel {
+                    SizePreference("代码字号", appearance.editorFontSize, 11..22) { onAppearance(appearance.copy(editorFontSize = it)) }
+                    SettingSwitch("代码自动换行", "下一次打开文件时生效", appearance.editorWrap) { onAppearance(appearance.copy(editorWrap = it)) }
+                    Text("缩进宽度", style = MaterialTheme.typography.titleSmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf(2, 4, 8).forEach { size -> FilterChip(appearance.editorTabSize == size, { onAppearance(appearance.copy(editorTabSize = size)) }, { Text("$size 空格") }) } }
+                    SizePreference("终端字号", appearance.terminalFontSize, 11..22) { onAppearance(appearance.copy(terminalFontSize = it)) }
+                    Text("代码编辑器提供兼容文本模式，可在设备 WebView 不兼容时继续查看与保存文件。", style = MaterialTheme.typography.bodySmall)
                 }
-                var heap by remember(state.heapMb) { mutableFloatStateOf(state.heapMb.toFloat()) }
-                Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("${heap.roundToInt()}", style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.primary)
-                    Text("MB", Modifier.padding(bottom = 4.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.weight(1f))
-                    StatusPill(if (state.heapMb <= 768) "轻量运行" else "较大内存")
+                SettingPage.STORAGE -> StoragePanel(initiallyOpen = true)
+                SettingPage.UPDATES -> { AppUpdateSourcePanel(); AppUpdatePanel() }
+                SettingPage.WORKSPACE -> WorkspaceCard(state, workspace)
+                SettingPage.RUNTIME -> Panel {
+                    SectionHeading("Node.js 堆内存上限", "下次启动框架时生效")
+                    var heap by remember(state.heapMb) { mutableFloatStateOf(state.heapMb.toFloat()) }
+                    Text("${heap.roundToInt()} MiB", style = MaterialTheme.typography.headlineSmall)
+                    Slider(heap, { heap = it }, valueRange = 128f..2048f, onValueChangeFinished = { onHeap((heap / 64).roundToInt() * 64) })
                 }
-                Slider(heap, { heap = (it / 128).roundToInt() * 128f }, valueRange = 128f..2048f, steps = 14,
-                    onValueChangeFinished = { onHeap(heap.roundToInt().coerceIn(128, 2048)) })
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("128 MB", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("2048 MB", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Text("低内存手机建议 384–768 MB。这个值限制 Node.js 堆，不代表整个进程的总内存。",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        item { SectionHeading("连接与帮助") }
-        item { LinkRow(Icons.AutoMirrored.Rounded.Message, "协议管理", "${protocols.configs.size} 个已保存连接 · ${protocols.status}", onMessages) }
-        item { LinkRow(Icons.AutoMirrored.Rounded.HelpOutline, "使用文档", "JiuLi 安装、配置与常见问题", onDocs) }
-        item {
-            Panel {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    IconTile(Icons.Rounded.Security)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("隐私与本地数据", style = MaterialTheme.typography.titleSmall)
-                        Text("访问令牌和本机消息历史以 Android Keystore AES-GCM 加密。共享文件夹保存的是可直接访问的文件副本。",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-        }
-        item {
-            Column(Modifier.fillMaxWidth().padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text("JiuLi for Android", style = MaterialTheme.typography.titleSmall)
-                Text("版本 $version · Kotlin / Jetpack Compose", style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
+}
+
+@Composable
+private fun SettingsDetail(title: String, dismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    BackHandler { dismiss() }
+    Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        CompositionLocalProvider(LocalGlassEnabled provides false) {
+            Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background.copy(alpha = 1f)) {
+                Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+                    WorkspaceHeader(title) { IconButton(onClick = dismiss) { Icon(Icons.Rounded.Close, "关闭设置详情") } }
+                    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp), content = content)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingSwitch(title: String, description: String, checked: Boolean, change: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.weight(1f)) { Text(title, style = MaterialTheme.typography.titleSmall); Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        Switch(checked, change)
+    }
+}
+@Composable
+private fun SizePreference(title: String, current: Int, range: IntRange, change: (Int) -> Unit) {
+    var size by remember(current) { mutableFloatStateOf(current.toFloat()) }
+    Text("$title · ${size.roundToInt()} sp", style = MaterialTheme.typography.titleSmall)
+    Slider(size, { size = it }, valueRange = range.first.toFloat()..range.last.toFloat(), steps = range.last - range.first - 1, onValueChangeFinished = { change(size.roundToInt()) })
 }
 
 @Composable

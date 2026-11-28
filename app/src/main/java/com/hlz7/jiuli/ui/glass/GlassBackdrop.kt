@@ -34,13 +34,13 @@ internal val LocalGlassSource = staticCompositionLocalOf<HazeState?> { null }
 internal val LocalGlassDrift = staticCompositionLocalOf<State<Float>> { mutableFloatStateOf(0f) }
 
 @Composable
-internal fun GlassBackdrop(blurEnabled: Boolean, backgroundLayer: @Composable BoxScope.() -> Unit, content: @Composable BoxScope.() -> Unit) {
+internal fun GlassBackdrop(blurEnabled: Boolean, animateBackground: Boolean = true, backgroundLayer: @Composable BoxScope.() -> Unit, content: @Composable BoxScope.() -> Unit) {
     val tokens = LocalGlassTokens.current
     val colors = LocalGlassPalette.current
     val state = rememberHazeState(
         blurEnabled = blurEnabled && Build.VERSION.SDK_INT >= 31 && HazeDefaults.blurEnabled(),
     )
-    val phase: State<Float> = if (LocalGlassMotion.current) {
+    val phase: State<Float> = if (LocalGlassMotion.current && animateBackground) {
         rememberInfiniteTransition(label = "glass-drift").animateFloat(
             initialValue = 0f, targetValue = 1f,
             animationSpec = infiniteRepeatable(tween(tokens.driftMillis, easing = LinearEasing), RepeatMode.Reverse),
@@ -78,7 +78,7 @@ internal fun GlassBackdrop(blurEnabled: Boolean, backgroundLayer: @Composable Bo
 internal fun Modifier.glassGrain(color: Color, opacity: Float, spacing: Dp, pointSize: Dp): Modifier = drawWithCache {
     val random = Random(1977)
     val step = spacing.toPx()
-    val count = (size.width * size.height / (step * step)).toInt().coerceIn(0, 2048)
+    val count = (size.width * size.height / (step * step)).toInt().coerceIn(0, 512)
     val points = List(count) { Offset(random.nextFloat() * size.width, random.nextFloat() * size.height) }
     val pointWidth = pointSize.toPx()
     onDrawWithContent {

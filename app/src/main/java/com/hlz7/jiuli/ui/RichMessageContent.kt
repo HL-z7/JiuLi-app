@@ -22,6 +22,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
@@ -54,7 +55,7 @@ internal fun RichMessageContent(message: MessageEnvelope, config: ProtocolConfig
         }
     } else parts.forEach { part ->
         when (part.type) {
-            "text" -> Text(part.value("text"), style = MaterialTheme.typography.bodyMedium)
+            "text" -> Text(part.value("text"), style = MaterialTheme.typography.bodyMedium.copy(fontSize = LocalAppearance.current.chatFontSize.sp))
             "image", "flash", "bface" -> if (config != null) MessageImage(part, config, online, controller) else Text("[图片 · 无连接配置]")
             "face" -> Text(faceEmoji(part.value("id")), style = MaterialTheme.typography.headlineMedium)
             "at" -> Text("@${part.value("_app_name").ifBlank { part.value("qq").let { if (it == "all") "全体成员" else it } }}",

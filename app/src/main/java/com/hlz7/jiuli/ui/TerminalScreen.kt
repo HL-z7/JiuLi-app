@@ -18,13 +18,18 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hlz7.jiuli.runtime.InteractiveTerminal
 import org.json.JSONObject
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 @Composable
 fun TerminalScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val terminal = remember { InteractiveTerminal.get(context) }
-    val state by terminal.state.collectAsStateWithLifecycle()
+    val status = remember(terminal) { terminal.state.map { it.copy(transcript = "") }.distinctUntilChanged() }
+    val initial = remember(terminal) { terminal.state.value.copy(transcript = "") }
+    val state by status.collectAsStateWithLifecycle(initialValue = initial)
     val dark = LocalDarkTheme.current
+    val fontSize = LocalAppearance.current.terminalFontSize
     var input by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     fun write(text: String) {
@@ -41,11 +46,13 @@ fun TerminalScreen(modifier: Modifier = Modifier) {
             }) { Text(if (state.running) "结束会话" else "新建会话") }
         }
         (error ?: state.error)?.let { ErrorNotice(it, Modifier.padding(horizontal = 14.dp)) }
-        key(dark) {
-            AndroidView(factory = {
-                offlineWeb(it, "terminal", dark, TerminalBridge(terminal, dark) { text -> error = text })
-            }, onRelease = { it.removeJavascriptInterface("JiuLi"); it.destroy() },
-                modifier = Modifier.weight(1f).fillMaxWidth())
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            key(dark, fontSize) {
+                AndroidView(factory = {
+                    offlineWeb(it, "terminal", dark, TerminalBridge(terminal, dark, fontSize) { text -> error = text })
+                }, onRelease = { it.removeJavascriptInterface("JiuLi"); it.destroy() },
+                    modifier = Modifier.fillMaxSize())
+            }
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             listOf("Ctrl+C" to "\u0003", "Tab" to "\t", "↑" to "\u001b[A", "↓" to "\u001b[B",
@@ -64,10 +71,13 @@ fun TerminalScreen(modifier: Modifier = Modifier) {
     }
 }
 
-private class TerminalBridge(private val terminal: InteractiveTerminal, private val dark: Boolean,
+private class TerminalBridge(private val terminal: InteractiveTerminal, private val dark: Boolean, private val fontSize: Int,
                              private val onError: (String) -> Unit) : OfflineBridge {
     private var last = ""
-    @JavascriptInterface override fun initial(): String = JSONObject().put("dark", dark).toString()
+    @JavascriptInterface override fun initial(): String = JSONObject().put("dark", dark).put("fontSize", fontSize).toString()
+    @JavascriptInterface override fun failure(message: String) {
+        Handler(Looper.getMainLooper()).post { onError("终端视图加载失败：${message.take(200)}") }
+    }
     @JavascriptInterface fun output(): String {
         val text = terminal.state.value.transcript
         if (text === last) return """{"reset":false,"data":""}"""

@@ -25,10 +25,11 @@ data class ProtocolSource(
     val qqPackageSha256: String = "",
 )
 
-class SourcePreferences(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences("download-sources", Context.MODE_PRIVATE)
+class SourcePreferences(context: Context, private val name: String = "download-sources",
+                        private val defaultRepository: String = "hl-oo/NapCatQQ-backup") {
+    private val prefs = context.applicationContext.getSharedPreferences(name, Context.MODE_PRIVATE)
     fun load(): ProtocolSource = ProtocolSource(
-        prefs.getString("repository", "hl-oo/NapCatQQ-backup").orEmpty(),
+        prefs.getString("repository", defaultRepository).orEmpty(),
         prefs.getString("proxy", "").orEmpty(),
         prefs.getString("launchCommand", "xvfb-run -a /opt/QQ/qq --no-sandbox --disable-gpu").orEmpty(),
         ProtocolSecurity.decrypt(prefs.getString("githubKey", "").orEmpty()),

@@ -14,6 +14,9 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.background
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Redo
@@ -23,6 +26,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -43,7 +47,8 @@ class EditorModel : ViewModel() {
     var message by mutableStateOf<String?>(null)
     var lines by mutableIntStateOf(1)
     var characters by mutableIntStateOf(0)
-    var draft: String = ""
+    var draft by mutableStateOf("")
+    var compatible by mutableStateOf(false)
     private var started = false
     fun load(files: RuntimeFiles, path: List<String>, shared: Boolean) {
         if (started) return
@@ -78,6 +83,12 @@ class EditorActivity : ComponentActivity() {
             var editorDark by remember { mutableStateOf(appearance.theme == ThemeMode.DARK ||
                 (appearance.theme == ThemeMode.SYSTEM && resources.configuration.uiMode and 0x30 == 0x20)) }
             var confirmClose by remember { mutableStateOf(false) }
+            SideEffect {
+                androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = !editorDark
+                    isAppearanceLightNavigationBars = !editorDark
+                }
+            }
             fun close() {
                 val active = web
                 if (active == null) { if (model.dirty) confirmClose = true else finish(); return }
@@ -110,6 +121,13 @@ class EditorActivity : ComponentActivity() {
                 }) { insets ->
                     Column(Modifier.padding(insets).consumeWindowInsets(insets).imePadding().fillMaxSize()) {
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = {
+                                if (model.compatible) model.compatible = false
+                                else web?.evaluateJavascript("window.JiuLiEditor?.getText()") { value ->
+                                    runCatching { org.json.JSONArray("[$value]").getString(0) }.getOrNull()?.let { model.draft = it }
+                                    model.compatible = true
+                                }
+                            }) { Text(if (model.compatible) "代码模式" else "兼容模式") }
                             IconButton(onClick = { command("undo") }) { Icon(Icons.AutoMirrored.Rounded.Undo, "撤回编辑") }
                             IconButton(onClick = { command("redo") }) { Icon(Icons.AutoMirrored.Rounded.Redo, "重做编辑") }
                             IconButton(onClick = { command("search") }) { Icon(Icons.Rounded.FindReplace, "搜索与替换") }
@@ -130,9 +148,19 @@ class EditorActivity : ComponentActivity() {
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
                         if (model.document == null) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                             if (model.message == null) CircularProgressIndicator()
-                        } else AndroidView(factory = { context ->
-                            offlineWeb(context, "editor", editorDark, EditorBridge { editorDark }).also { web = it }
-                        }, modifier = Modifier.weight(1f).fillMaxWidth())
+                        } else Box(Modifier.weight(1f).fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
+                            if (model.compatible) BasicTextField(model.draft, {
+                                model.draft = it; model.dirty = it != model.document?.text
+                                model.lines = it.count { c -> c == '\n' } + 1; model.characters = it.length
+                            }, Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface,
+                                    fontFamily = FontFamily.Monospace, fontSize = androidx.compose.ui.unit.TextUnit(appearance.editorFontSize.toFloat(), androidx.compose.ui.unit.TextUnitType.Sp)),
+                                cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary))
+                            else AndroidView(factory = { context ->
+                                offlineWeb(context, "editor", editorDark, EditorBridge { editorDark }).also { web = it }
+                            }, onRelease = { it.removeJavascriptInterface("JiuLi"); it.destroy(); if (web === it) web = null },
+                                modifier = Modifier.fillMaxSize())
+                        }
                     }
                 }
                 if (confirmClose) AlertDialog(onDismissRequest = { confirmClose = false }, title = { Text("文件还有未保存的修改") },
@@ -145,7 +173,12 @@ class EditorActivity : ComponentActivity() {
             }
         }
     }
-    private fun command(name: String) { web?.evaluateJavascript("window.JiuLiEditor?.command(${JSONObject.quote(name)})", null) }
+    private fun command(name: String) {
+        if (model.compatible) {
+            if (name == "save") EditorBridge { false }.save(model.draft)
+            else model.message = "兼容模式支持文本编辑与保存；请使用系统文本选择，或切回代码模式使用搜索、格式化和撤回。"
+        } else web?.evaluateJavascript("window.JiuLiEditor?.command(${JSONObject.quote(name)})", null)
+    }
     private fun reload() = lifecycleScope.launch {
         try {
             val next = files.read(path, shared)
@@ -162,7 +195,15 @@ class EditorActivity : ComponentActivity() {
         } catch (failure: Exception) { model.message = failure.message ?: "没有可用的外部编辑器" }
     }
     private inner class EditorBridge(private val dark: () -> Boolean) : OfflineBridge {
-        @JavascriptInterface override fun initial(): String = JSONObject().put("name", path.last()).put("text", model.draft).put("dark", dark()).toString()
+        @JavascriptInterface override fun initial(): String {
+            val appearance = AppearancePreferences(applicationContext).state.value
+            return JSONObject().put("name", path.last()).put("text", model.draft).put("dark", dark())
+                .put("fontSize", appearance.editorFontSize).put("wrap", appearance.editorWrap).put("tabSize", appearance.editorTabSize).toString()
+        }
+        @JavascriptInterface override fun failure(message: String) = runOnUiThread {
+            model.message = "代码视图加载失败，已切换兼容文本模式：${message.take(160)}"
+            model.compatible = true
+        }
         @JavascriptInterface fun ready(lines: Int, characters: Int) = runOnUiThread { model.lines = lines; model.characters = characters }
         @JavascriptInterface fun changed(text: String, lines: Int, characters: Int) = runOnUiThread {
             if (text.length <= RuntimeFiles.MAX_EDITOR_BYTES) {

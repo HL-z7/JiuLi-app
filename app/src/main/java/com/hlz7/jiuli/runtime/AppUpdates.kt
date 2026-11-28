@@ -22,17 +22,18 @@ class AppUpdates private constructor(context: Context) {
     val state: StateFlow<AppUpdateState> = mutable
     private var job: Job? = null
     private var downloads: GitHubSources? = null
+    fun reset() { if (!mutable.value.busy) mutable.value = AppUpdateState() }
     fun check() {
         if (mutable.value.busy) return
         mutable.update { it.copy(busy = true, phase = "正在检查 App Release", error = null) }
         job = scope.launch {
             try {
-                val source = SourcePreferences(app).load()
+                val source = SourcePreferences(app, "app-update-sources", "HL-z7/JiuLi-app").load()
                 val client = GitHubSources(app).also { downloads = it }
-                val releases = client.releases(source, "HL-z7/JiuLi-app")
+                val releases = client.releases(source)
                 mutable.update { it.copy(releases = releases, phase = if (releases.isEmpty()) "仓库暂无已发布的 Release" else "已读取 ${releases.size} 个发行版本") }
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (failure: Exception) { mutable.update { it.copy(error = failure.message ?: "检查更新失败") } }
+            catch (failure: Exception) { mutable.update { it.copy(phase = "检查未完成", error = failure.message ?: "检查更新失败") } }
             finally { downloads = null; mutable.update { it.copy(busy = false) } }
         }
     }
@@ -43,7 +44,7 @@ class AppUpdates private constructor(context: Context) {
         job = scope.launch {
             try {
                 require(asset.name.endsWith(".apk", true)) { "请选择 APK 安装包" }
-                val source = SourcePreferences(app).load()
+                val source = SourcePreferences(app, "app-update-sources", "HL-z7/JiuLi-app").load()
                 val client = GitHubSources(app).also { downloads = it }
                 val downloaded = client.download(source, release, asset, checksum) { p ->
                     mutable.update { it.copy(progress = p.fraction) }

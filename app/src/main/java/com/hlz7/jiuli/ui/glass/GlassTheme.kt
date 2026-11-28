@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.dp
 
 @Immutable
 data class GlassTokens(
+    val blurCards: Boolean = false,
     val blurRadius: Dp = 18.dp,
     val glassOpacity: Float = 0.50f,
     val fallbackOpacity: Float = 0.92f,
@@ -85,6 +86,7 @@ fun LiquidGlassTheme(
     tokens: GlassTokens = remember { GlassTokens() },
     motionEnabled: Boolean = true,
     blurEnabled: Boolean = true,
+    animateBackground: Boolean = motionEnabled,
     backgroundLayer: @Composable BoxScope.() -> Unit = {},
     content: @Composable BoxScope.() -> Unit,
 ) {
@@ -95,17 +97,17 @@ fun LiquidGlassTheme(
             primary = colors.accent, onPrimary = onAccent, background = colors.background,
             primaryContainer = lerp(colors.accent, colors.background, 0.78f), onPrimaryContainer = colors.text,
             secondary = colors.accent, secondaryContainer = lerp(colors.accent, colors.background, 0.88f), onSecondaryContainer = colors.text,
-            surface = colors.glass.copy(alpha = tokens.glassOpacity), onSurface = colors.text, onBackground = colors.text,
-            surfaceContainer = colors.glass.copy(alpha = 0.75f), surfaceContainerLow = colors.glass.copy(alpha = 0.65f),
-            surfaceContainerHigh = colors.blue.copy(alpha = 0.75f), outlineVariant = colors.text.copy(alpha = 0.16f),
+            surface = colors.glass, onSurface = colors.text, onBackground = colors.text,
+            surfaceContainer = colors.glass, surfaceContainerLow = colors.glass,
+            surfaceContainerHigh = colors.blue, outlineVariant = colors.text.copy(alpha = 0.16f),
             onSurfaceVariant = colors.secondaryText,
         ) else lightColorScheme(
             primary = colors.accent, onPrimary = onAccent, background = colors.background,
             primaryContainer = lerp(colors.accent, colors.background, 0.85f), onPrimaryContainer = colors.text,
             secondary = colors.accent, secondaryContainer = lerp(colors.accent, colors.background, 0.91f), onSecondaryContainer = colors.text,
-            surface = colors.glass.copy(alpha = tokens.glassOpacity), onSurface = colors.text, onBackground = colors.text,
-            surfaceContainer = colors.glass.copy(alpha = 0.75f), surfaceContainerLow = colors.glass.copy(alpha = 0.65f),
-            surfaceContainerHigh = colors.blue.copy(alpha = 0.75f), outlineVariant = colors.text.copy(alpha = 0.16f),
+            surface = colors.glass, onSurface = colors.text, onBackground = colors.text,
+            surfaceContainer = colors.glass, surfaceContainerLow = colors.glass,
+            surfaceContainerHigh = colors.blue, outlineVariant = colors.text.copy(alpha = 0.16f),
             onSurfaceVariant = colors.secondaryText,
         )
     }
@@ -116,7 +118,7 @@ fun LiquidGlassTheme(
     ) {
         MaterialTheme(colorScheme = scheme) {
             CompositionLocalProvider(LocalContentColor provides colors.text) {
-                GlassBackdrop(blurEnabled = blurEnabled, backgroundLayer = backgroundLayer, content = content)
+                GlassBackdrop(blurEnabled = blurEnabled, animateBackground = animateBackground, backgroundLayer = backgroundLayer, content = content)
             }
         }
     }

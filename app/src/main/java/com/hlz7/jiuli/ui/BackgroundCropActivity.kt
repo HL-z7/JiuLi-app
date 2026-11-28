@@ -58,7 +58,7 @@ class BackgroundCropActivity : ComponentActivity() {
             var viewport by remember { mutableStateOf(IntSize.Zero) }
             val scope = rememberCoroutineScope()
             LaunchedEffect(uri) {
-                try { bitmap = withContext(Dispatchers.IO) { readBitmap(uri) } }
+                try { bitmap = withContext(Dispatchers.IO) { decodeBackground(applicationContext, uri) } }
                 catch (failure: Exception) { error = failure.message ?: "无法读取背景图" }
             }
             fun bounded(offset: Offset, scale: Float): Offset {
@@ -154,28 +154,31 @@ class BackgroundCropActivity : ComponentActivity() {
         }
     }
 
-    private fun readBitmap(uri: Uri): Bitmap {
-        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) } ?: error("图片不可读")
-        require(options.outWidth > 0 && options.outHeight > 0) { "图片格式不支持" }
-        var sample = 1
-        while (max(options.outWidth, options.outHeight) / sample > 4096) sample *= 2
-        val bitmap = contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
-        } ?: error("图片解码失败")
-        val orientation = runCatching { contentResolver.openInputStream(uri)?.use {
-            ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
-        } }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
-        val matrix = Matrix()
-        when (orientation) {
-            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
-            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
-            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
-            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
-            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
-            ExifInterface.ORIENTATION_TRANSPOSE -> { matrix.postRotate(90f); matrix.postScale(-1f, 1f) }
-            ExifInterface.ORIENTATION_TRANSVERSE -> { matrix.postRotate(270f); matrix.postScale(-1f, 1f) }
-        }
-        return if (matrix.isIdentity) bitmap else Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+}
+
+internal fun decodeBackground(context: android.content.Context, uri: Uri): Bitmap {
+    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    val input = context.contentResolver.openInputStream(uri) ?: error("图片不可读")
+    // Bounds-only decoding intentionally returns null; inspect outWidth/outHeight instead.
+    input.use { BitmapFactory.decodeStream(it, null, options) }
+    require(options.outWidth > 0 && options.outHeight > 0) { "图片格式不支持" }
+    var sample = 1
+    while (max(options.outWidth, options.outHeight) / sample > 4096) sample *= 2
+    val bitmap = context.contentResolver.openInputStream(uri)?.use {
+        BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+    } ?: error("图片解码失败")
+    val orientation = runCatching { context.contentResolver.openInputStream(uri)?.use {
+        ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+    } }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
+    val matrix = Matrix()
+    when (orientation) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+        ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+        ExifInterface.ORIENTATION_TRANSPOSE -> { matrix.postRotate(90f); matrix.postScale(-1f, 1f) }
+        ExifInterface.ORIENTATION_TRANSVERSE -> { matrix.postRotate(270f); matrix.postScale(-1f, 1f) }
     }
+    return if (matrix.isIdentity) bitmap else Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
 }

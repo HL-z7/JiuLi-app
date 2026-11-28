@@ -33,18 +33,18 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 
-private enum class ManagementTab(val title: String) {
+enum class ManagementTab(val title: String) {
     OVERVIEW("仪表盘"), PLUGINS("插件市场"), DATABASE("数据库"), VERSIONS("版本管理"), ACCOUNTS("账号管理")
 }
 private typealias Operation = (String, suspend () -> Unit) -> Unit
 
 @Composable
-fun ManagementScreen(runtime: RuntimeManager, protocols: ProtocolController, onDismiss: () -> Unit) {
+fun ManagementScreen(runtime: RuntimeManager, protocols: ProtocolController, initialTab: ManagementTab = ManagementTab.PLUGINS, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val local = remember { LocalManagement(context) }
     val connections by protocols.state.collectAsStateWithLifecycle()
     var target by remember { mutableStateOf<ProtocolConfig?>(null) }
-    var tab by remember { mutableStateOf(ManagementTab.OVERVIEW) }
+    var tab by remember { mutableStateOf(initialTab) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var result by remember { mutableStateOf<String?>(null) }
@@ -82,7 +82,7 @@ fun ManagementScreen(runtime: RuntimeManager, protocols: ProtocolController, onD
                     }
                 }
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(ManagementTab.entries.toList()) { item ->
+                    items(ManagementTab.entries.filter { it != ManagementTab.OVERVIEW }) { item ->
                         FilterChip(tab == item, { if (!busy) { tab = item; error = null; result = null } },
                             { Text(item.title) }, enabled = !busy)
                     }

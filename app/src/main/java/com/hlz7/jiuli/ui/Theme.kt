@@ -36,7 +36,11 @@ enum class ThemeMode(val label: String) { SYSTEM("跟随系统"), LIGHT("浅色"
 data class Appearance(val theme: ThemeMode = ThemeMode.SYSTEM, val reduceMotion: Boolean = false,
     val glassEnabled: Boolean = true, val accentArgb: Long = 0xFF5261C9,
     val glassOpacity: Float = 0.50f, val blurRadius: Float = 18f,
-    val backgroundName: String? = null, val backgroundStrength: Float = 0.45f)
+    val backgroundName: String? = null, val backgroundStrength: Float = 0.45f,
+    val animateBackground: Boolean = false, val blurCards: Boolean = false,
+    val compactLists: Boolean = true, val showAvatars: Boolean = true, val showPreviews: Boolean = true,
+    val chatFontSize: Int = 14, val editorFontSize: Int = 14, val terminalFontSize: Int = 14,
+    val editorWrap: Boolean = true, val editorTabSize: Int = 2)
 
 class AppearancePreferences(context: Context) {
     private val preferences = context.applicationContext.getSharedPreferences("appearance", Context.MODE_PRIVATE)
@@ -49,6 +53,16 @@ class AppearancePreferences(context: Context) {
         blurRadius = preferences.getFloat("blurRadius", 18f).coerceIn(0f, 32f),
         backgroundName = preferences.getString("backgroundName", null),
         backgroundStrength = preferences.getFloat("backgroundStrength", 0.45f).coerceIn(0f, 0.6f),
+        animateBackground = preferences.getBoolean("animateBackground", false),
+        blurCards = preferences.getBoolean("blurCards", false),
+        compactLists = preferences.getBoolean("compactLists", true),
+        showAvatars = preferences.getBoolean("showAvatars", true),
+        showPreviews = preferences.getBoolean("showPreviews", true),
+        chatFontSize = preferences.getInt("chatFontSize", 14).coerceIn(12, 20),
+        editorFontSize = preferences.getInt("editorFontSize", 14).coerceIn(11, 22),
+        terminalFontSize = preferences.getInt("terminalFontSize", 14).coerceIn(11, 22),
+        editorWrap = preferences.getBoolean("editorWrap", true),
+        editorTabSize = preferences.getInt("editorTabSize", 2).coerceIn(2, 8),
     )
     private val mutable = MutableStateFlow(read())
     val state: StateFlow<Appearance> = mutable
@@ -60,42 +74,20 @@ class AppearancePreferences(context: Context) {
             .putBoolean("glassEnabled", value.glassEnabled).putLong("accentArgb", value.accentArgb)
             .putFloat("glassOpacity", value.glassOpacity).putFloat("blurRadius", value.blurRadius)
             .putString("backgroundName", value.backgroundName).putFloat("backgroundStrength", value.backgroundStrength).apply()
+        preferences.edit().putBoolean("animateBackground", value.animateBackground).putBoolean("blurCards", value.blurCards)
+            .putBoolean("compactLists", value.compactLists).putBoolean("showAvatars", value.showAvatars)
+            .putBoolean("showPreviews", value.showPreviews).putInt("chatFontSize", value.chatFontSize)
+            .putInt("editorFontSize", value.editorFontSize).putInt("terminalFontSize", value.terminalFontSize)
+            .putBoolean("editorWrap", value.editorWrap).putInt("editorTabSize", value.editorTabSize).apply()
         mutable.value = value
     }
 }
-
-private val LightColors = lightColorScheme(
-    primary = Color(0xFF286B52), onPrimary = Color.White,
-    primaryContainer = Color(0xFFDCEEE3), onPrimaryContainer = Color(0xFF164C37),
-    secondary = Color(0xFF53665C), secondaryContainer = Color(0xFFE5EDE6), onSecondaryContainer = Color(0xFF344D3C),
-    tertiary = Color(0xFF826532), tertiaryContainer = Color(0xFFF9ECCC), onTertiaryContainer = Color(0xFF634B20),
-    background = Color(0xFFF5F7F3), onBackground = Color(0xFF202B25),
-    surface = Color(0xFFFFFFFF), onSurface = Color(0xFF202B25),
-    surfaceVariant = Color(0xFFEAF0E9), onSurfaceVariant = Color(0xFF68756C),
-    surfaceContainer = Color(0xFFEEF2EC), surfaceContainerLow = Color(0xFFF9FBF7),
-    surfaceContainerHigh = Color(0xFFE6ECE4), surfaceContainerHighest = Color(0xFFDDE5DB),
-    outline = Color(0xFF8B978C), outlineVariant = Color(0xFFDCE4D9),
-    error = Color(0xFFB3453B), errorContainer = Color(0xFFFFE8E3), onErrorContainer = Color(0xFF87382F),
-)
-
-private val DarkColors = darkColorScheme(
-    primary = Color(0xFFA2D6B7), onPrimary = Color(0xFF103B27),
-    primaryContainer = Color(0xFF244E38), onPrimaryContainer = Color(0xFFD0F1DA),
-    secondary = Color(0xFFB6CBB9), secondaryContainer = Color(0xFF34483B), onSecondaryContainer = Color(0xFFD4E7D5),
-    tertiary = Color(0xFFE6C783), tertiaryContainer = Color(0xFF544322), onTertiaryContainer = Color(0xFFF9E8BE),
-    background = Color(0xFF111813), onBackground = Color(0xFFE0E9DE),
-    surface = Color(0xFF1B241D), onSurface = Color(0xFFE0E9DE),
-    surfaceVariant = Color(0xFF303E32), onSurfaceVariant = Color(0xFFACB9AA),
-    surfaceContainer = Color(0xFF202C23), surfaceContainerLow = Color(0xFF18211A),
-    surfaceContainerHigh = Color(0xFF29362C), surfaceContainerHighest = Color(0xFF334237),
-    outline = Color(0xFF8D9B8C), outlineVariant = Color(0xFF36483A),
-    error = Color(0xFFFFB4A8), errorContainer = Color(0xFF56322C), onErrorContainer = Color(0xFFFFDAD3),
-)
 
 val LocalMotionEnabled = staticCompositionLocalOf { true }
 val LocalDarkTheme = staticCompositionLocalOf { false }
 val LocalGlassEnabled = staticCompositionLocalOf { false }
 val LocalBackdropEnabled = staticCompositionLocalOf { false }
+val LocalAppearance = staticCompositionLocalOf { Appearance() }
 
 @Composable
 fun motionDuration(milliseconds: Int): Int = if (LocalMotionEnabled.current) milliseconds else 0
@@ -108,18 +100,23 @@ fun JiuLiTheme(appearance: Appearance, content: @Composable () -> Unit) {
         ThemeMode.DARK -> true
     }
     val typography = Typography()
-    val accent = Color(appearance.accentArgb.toInt())
+    val rawAccent = Color(appearance.accentArgb.toInt())
+    val accent = if (dark && rawAccent.luminance() < 0.25f) lerp(rawAccent, Color.White, 0.38f) else rawAccent
     val context = LocalContext.current
     val backdrop = appearance.glassEnabled || appearance.backgroundName != null
-    val tokens = remember(appearance.glassOpacity, appearance.blurRadius, appearance.glassEnabled) {
+    val tokens = remember(appearance.glassOpacity, appearance.blurRadius, appearance.glassEnabled, appearance.blurCards) {
         GlassTokens(glassOpacity = if (appearance.glassEnabled) appearance.glassOpacity else 0.96f,
-            fallbackOpacity = 0.98f, blurRadius = appearance.blurRadius.dp)
+            fallbackOpacity = 0.98f, blurRadius = appearance.blurRadius.dp, blurCards = appearance.blurCards,
+            floatDistance = 0.dp, gap = 4.dp, outerMargin = 10.dp, iconSize = 20.dp)
     }
     CompositionLocalProvider(LocalMotionEnabled provides !appearance.reduceMotion, LocalDarkTheme provides dark,
-        LocalGlassEnabled provides appearance.glassEnabled, LocalBackdropEnabled provides backdrop) {
+        LocalGlassEnabled provides appearance.glassEnabled, LocalBackdropEnabled provides backdrop, LocalAppearance provides appearance) {
         MaterialTheme(
-            colorScheme = (if (dark) DarkColors else LightColors).let { it.copy(primary = accent,
+            colorScheme = (if (dark) neutralDark() else neutralLight()).let { it.copy(primary = accent,
                 onPrimary = if (accent.luminance() > 0.179f) Color.Black else Color.White,
+                secondary = accent, tertiary = accent,
+                secondaryContainer = lerp(accent, it.background, 0.90f), onSecondaryContainer = it.onSurface,
+                tertiaryContainer = lerp(accent, it.background, 0.90f), onTertiaryContainer = it.onSurface,
                 primaryContainer = lerp(accent, it.background, 0.84f), onPrimaryContainer = it.onSurface) },
             typography = typography.copy(
                 headlineLarge = typography.headlineLarge.copy(fontSize = 30.sp, fontWeight = FontWeight.Bold, letterSpacing = (-.6).sp),
@@ -131,7 +128,7 @@ fun JiuLiTheme(appearance: Appearance, content: @Composable () -> Unit) {
             ),
             content = {
                 if (backdrop) LiquidGlassTheme(darkTheme = dark, accent = accent, tokens = tokens,
-                    motionEnabled = !appearance.reduceMotion && appearance.glassEnabled, blurEnabled = appearance.glassEnabled && appearance.blurRadius > 0f, backgroundLayer = {
+                    motionEnabled = !appearance.reduceMotion && appearance.glassEnabled, animateBackground = appearance.animateBackground, blurEnabled = appearance.glassEnabled && appearance.blurRadius > 0f, backgroundLayer = {
                         val name = appearance.backgroundName
                         if (name != null && name.matches(Regex("[a-fA-F0-9-]+\\.jpg"))) {
                             AsyncImage(model = ImageRequest.Builder(context).data(File(context.filesDir, "backgrounds/$name")).size(1600, 3000).build(),

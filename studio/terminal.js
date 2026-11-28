@@ -6,12 +6,12 @@ const initial = JSON.parse(JiuLi.initial());
 const terminal = new Terminal({
   cursorBlink: true,
   scrollback: 3000,
-  fontSize: 14,
+  fontSize: initial.fontSize || 14,
   fontFamily: "monospace",
   allowProposedApi: false,
   theme: initial.dark
-    ? { background: "#131C18", foreground: "#DBE9DD", cursor: "#A2D6B7" }
-    : { background: "#F6F8F4", foreground: "#243629", cursor: "#286B52" },
+    ? { background: "#111827", foreground: "#E5E7EB", cursor: "#93C5FD" }
+    : { background: "#F8FAFC", foreground: "#1F2937", cursor: "#5261C9" },
 });
 const fit = new FitAddon();
 terminal.loadAddon(fit);
@@ -24,6 +24,7 @@ resize();
 window.JiuLiTerminal = {
   clear: () => terminal.clear(),
   focus: () => terminal.focus(),
+  text: () => Array.from({length:terminal.buffer.active.length},(_,i)=>terminal.buffer.active.getLine(i)?.translateToString()||"").join("\n"),
 };
 setInterval(() => {
   if (document.hidden) return;

@@ -2,21 +2,44 @@ package com.hlz7.jiuli.ui
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Color
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.ConsoleMessage
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.webkit.JavascriptInterface
+import java.io.ByteArrayInputStream
 
 internal interface OfflineBridge {
     @JavascriptInterface fun initial(): String
+    @JavascriptInterface fun failure(message: String) {}
 }
 
+/** A small HTML host and allowlisted local resources, independent of WebView data-URL size limits. */
 @SuppressLint("SetJavaScriptEnabled")
-internal fun offlineWeb(context: Context, script: String, dark: Boolean, bridge: OfflineBridge): WebView =
-    WebView(context).apply {
-        importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+internal fun offlineWeb(context: Context, script: String, dark: Boolean, bridge: OfflineBridge): WebView {
+    require(script in setOf("editor", "terminal"))
+    val background = if (dark) "#111827" else "#F8FAFC"
+    val foreground = if (dark) "#E5E7EB" else "#1F2937"
+    val html = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+        <meta name="color-scheme" content="${if (dark) "dark" else "light"}">
+        <link rel="stylesheet" href="/studio/$script.css">
+        <style>html,body{position:absolute;inset:0;width:100%;height:100%;margin:0;overflow:hidden;background:$background;color:$foreground}
+        #root{position:absolute;inset:0;min-height:0;overflow:hidden}*{box-sizing:border-box}
+        .cm-editor{height:100%;min-height:0}.cm-scroller{min-height:0}</style></head>
+        <body><div id="root"></div><script>window.onerror=function(m){JiuLi.failure(String(m));};
+        window.addEventListener('unhandledrejection',function(e){JiuLi.failure(String(e.reason));});</script>
+        <script src="/studio/$script.js"></script></body></html>"""
+    return WebView(context).apply {
+        layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        setBackgroundColor(Color.parseColor(background))
+        // This isolated work surface also works on OEM WebViews with broken SurfaceControl/Compose compositing.
+        setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+        importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         settings.saveFormData = false
         settings.javaScriptEnabled = true
         settings.allowFileAccess = false
@@ -25,19 +48,31 @@ internal fun offlineWeb(context: Context, script: String, dark: Boolean, bridge:
         settings.domStorageEnabled = false
         settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
         settings.cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
+        overScrollMode = View.OVER_SCROLL_NEVER
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
+            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse {
+                val uri = request?.url
+                val allowed = uri?.scheme == "https" && uri.host == "studio.jiuli.local"
+                val path = uri?.path.orEmpty()
+                if (allowed && path in setOf("/studio/$script.js", "/studio/$script.css")) {
+                    val mime = if (path.endsWith(".js")) "application/javascript" else "text/css"
+                    val input = runCatching { context.assets.open(path.removePrefix("/")) }.getOrElse { ByteArrayInputStream(ByteArray(0)) }
+                    return WebResourceResponse(mime, "UTF-8", input)
+                }
+                return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
+            }
+            override fun onPageFinished(view: WebView, url: String?) {
+                view.post { view.requestLayout(); view.invalidate(); view.evaluateJavascript("window.dispatchEvent(new Event('resize'))", null) }
+            }
         }
         webChromeClient = object : WebChromeClient() {
-            override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean = true
+            override fun onConsoleMessage(message: ConsoleMessage?): Boolean {
+                if (message?.messageLevel() == ConsoleMessage.MessageLevel.ERROR) bridge.failure(message.message().take(500))
+                return true
+            }
         }
         addJavascriptInterface(bridge, "JiuLi")
-        val js = context.assets.open("studio/$script.js").bufferedReader().use { it.readText() }
-            .replace("</script", "<\\/script", ignoreCase = true)
-        val css = runCatching { context.assets.open("studio/$script.css").bufferedReader().use { it.readText() } }.getOrDefault("")
-        val background = if (dark) "#131c18" else "#f6f8f4"
-        val html = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
-            <style>html,body,#root{height:100%;width:100%;margin:0;overflow:hidden;background:$background}*{box-sizing:border-box}$css</style>
-            </head><body><div id="root"></div><script>$js</script></body></html>"""
         loadDataWithBaseURL("https://studio.jiuli.local/", html, "text/html", "UTF-8", null)
     }
+}

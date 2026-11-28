@@ -47,30 +47,32 @@ private val InstallSteps = listOf(
 
 @Composable
 fun EnvironmentScreen(state: RuntimeState, runtime: RuntimeManager, onInstall: () -> Unit, onStart: () -> Unit,
-                      onStop: () -> Unit, onRestart: () -> Unit, workspace: WorkspaceActions) {
+                      onStop: () -> Unit, onRestart: () -> Unit, workspace: WorkspaceActions,
+                      focused: Boolean = false, onFocus: (Boolean) -> Unit = {}) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var terminal by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val overview = rememberLazyListState()
+    LaunchedEffect(tab) { if (tab != 0) onFocus(true) }
+    androidx.activity.compose.BackHandler(tab != 0) { tab = 0; onFocus(false) }
     Column(Modifier.fillMaxSize()) {
-        Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            PageIntro("运行环境", "安装、进程日志与交互终端。") {
-                IconButton(onClick = { tab = 0; scope.launch { overview.animateScrollToItem(2) } }) {
+        Column(Modifier.padding(horizontal = 12.dp)) {
+            WorkspaceHeader(when (tab) { 1 -> "运行日志"; 2 -> "交互终端"; else -> "运行环境" }) {
+                if (tab != 0) IconButton(onClick = { onFocus(!focused) }) { Icon(if (focused) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen, if (focused) "退出控制台专注模式" else "进入控制台专注模式") }
+                IconButton(onClick = { tab = 0; onFocus(false); scope.launch { overview.animateScrollToItem(2) } }) {
                     Icon(Icons.Rounded.InstallMobile, "NC 与 OneBot 安装")
                 }
             }
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            if (!focused || tab == 0) SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                 listOf("概览" to Icons.Rounded.Dns, "日志" to Icons.AutoMirrored.Rounded.Notes, "终端" to Icons.Rounded.Terminal).forEachIndexed { index, (title, icon) ->
-                    SegmentedButton(selected = tab == index, onClick = { tab = index },
+                    SegmentedButton(selected = tab == index, onClick = { tab = index; onFocus(index != 0) },
                         shape = SegmentedButtonDefaults.itemShape(index, 3), icon = { Icon(icon, null, Modifier.size(18.dp)) }) { Text(title) }
                 }
             }
             Spacer(Modifier.height(0.dp))
         }
-        val duration = motionDuration(220)
-        AnimatedContent(tab, modifier = Modifier.weight(1f), transitionSpec = {
-            (fadeIn(tween(duration)) + slideInVertically(tween(duration)) { it / 30 }) togetherWith fadeOut(tween(duration / 2))
-        }, label = "environment-tab") { selected ->
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            val selected = tab
             if (selected == 0) LazyColumn(Modifier.fillMaxSize(), state = overview, contentPadding = PaddingValues(20.dp, 0.dp, 20.dp, 24.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 item {
@@ -237,29 +239,21 @@ private fun LogConsole(logs: List<String>, onClear: () -> Unit, processRunning: 
             IconButton(onClick = onClear, enabled = logs.isNotEmpty()) { Icon(Icons.Rounded.DeleteOutline, "清空终端日志") }
         }
         shareError?.let { ErrorNotice(it) }
-        Surface(modifier = Modifier.weight(1f).fillMaxWidth(), shape = RoundedCornerShape(20.dp), color = Color(0xFF18221C)) {
+        Surface(modifier = Modifier.weight(1f).fillMaxWidth(), shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.background.copy(alpha = 1f)) {
             Column {
-                Row(Modifier.fillMaxWidth().background(Color(0xFF24332A)).padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(6.dp).background(Color(0xFF9DCCA9), CircleShape))
-                    Spacer(Modifier.width(8.dp))
-                    Text("JIULI / TERMINAL", color = Color(0xFFB6C9BA), fontSize = 10.sp, letterSpacing = 1.sp,
-                        modifier = Modifier.weight(1f))
-                    Text("${filtered.size} 行", color = Color(0xFF9BB2A2), fontSize = 10.sp)
-                }
                 if (filtered.isEmpty()) Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                    Text(if (logs.isEmpty()) "等待运行日志…" else "没有匹配的日志", color = Color(0xFF9AB5A2), fontSize = 12.sp)
+                    Text(if (logs.isEmpty()) "等待运行日志…" else "没有匹配的日志", color = Color(0xFF9EACC7), fontSize = 12.sp)
                 } else SelectionContainer {
                     LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(14.dp),
                         verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         itemsIndexed(filtered) { _, line ->
                             val tint = when {
-                                line.contains("error", true) || line.contains("失败") -> Color(0xFFFFB4A8)
-                                line.contains("warn", true) -> Color(0xFFE9D097)
-                                line.contains("完成") || line.contains("通过") -> Color(0xFFAFE0BD)
-                                else -> Color(0xFFC9D7CB)
+                                line.contains("error", true) || line.contains("失败") -> if (LocalDarkTheme.current) Color(0xFFFFB4A8) else Color(0xFFB42332)
+                                line.contains("warn", true) -> if (LocalDarkTheme.current) Color(0xFFE9D097) else Color(0xFF8A5A12)
+                                line.contains("完成") || line.contains("通过") -> if (LocalDarkTheme.current) Color(0xFFAFE0BD) else Color(0xFF226A43)
+                                else -> MaterialTheme.colorScheme.onSurface
                             }
-                            Text(line, fontFamily = FontFamily.Monospace, color = tint, fontSize = 11.sp, lineHeight = 17.sp)
+                            Text(line, fontFamily = FontFamily.Monospace, color = tint, fontSize = LocalAppearance.current.terminalFontSize.sp, lineHeight = (LocalAppearance.current.terminalFontSize + 5).sp)
                         }
                     }
                 }

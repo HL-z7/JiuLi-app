@@ -8,6 +8,11 @@ data class MessagePart(val type: String, val data: JSONObject) {
 }
 
 object MessageContent {
+    fun preview(raw: JSONObject): String {
+        val segments = raw.optJSONArray("message") ?: raw.optJSONArray("segments") ?: raw.optJSONArray("raw_segments")
+        return if (segments != null && segments.length() > 0) summary(segments)
+        else raw.optString("raw_message").ifBlank { raw.optString("text") }
+    }
     fun parts(message: MessageEnvelope): List<MessagePart> {
         val raw = runCatching { JSONObject(message.rawJson) }.getOrNull()
         val source = raw?.optJSONArray("message") ?: raw?.optJSONArray("segments")
@@ -51,6 +56,11 @@ object MessageContent {
             "poke" -> "[戳一戳]"
             "face" -> "[表情 ${part.value("id")}]"
             "file" -> "[文件 ${part.value("name")}]"
+            "json", "ark", "xml" -> "[卡片]"
+            "share" -> "[分享]"
+            "contact" -> "[名片]"
+            "music" -> "[音乐]"
+            "location" -> "[位置]"
             else -> "[${part.type}]"
         }
     }

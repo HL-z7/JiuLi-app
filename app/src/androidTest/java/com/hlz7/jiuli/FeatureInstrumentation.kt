@@ -30,6 +30,9 @@ class FeatureChecks(private val owner: Instrumentation) {
             "SQLite 只读防写、分页、修改及写前备份" to ::database,
             "真实 PTY 输入、持续工作目录和 Ctrl+C" to ::terminal,
             "阻塞子进程取消后及时释放操作锁" to ::cancelCommand,
+            "背景图片尺寸探测后正常解码" to ::background,
+            "存储统计跳过无权限目录且保留分类" to ::storage,
+            "App 更新源与 NC 配置独立且密钥加密" to ::updateSettings,
         )
         checks.forEach { (name, test) ->
             try { test(); results += "PASS $name" }
@@ -57,9 +60,37 @@ class FeatureChecks(private val owner: Instrumentation) {
     private fun editor() {
         val bridge = Bridge()
         var web: WebView? = null
+        val host = owner.startActivitySync(android.content.Intent(testContext, MainActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
         try {
-            owner.runOnMainSync { web = offlineWeb(testContext, "editor", false, bridge) }
+            owner.runOnMainSync {
+                androidx.core.view.WindowCompat.setDecorFitsSystemWindows(host.window, true)
+                web = offlineWeb(host, "editor", false, bridge)
+                host.setContentView(web)
+            }
             check(bridge.ready.await(25, TimeUnit.SECONDS)) { "CodeMirror 未就绪" }
+            Thread.sleep(600)
+            check(eval(web!!, "document.querySelector('.cm-content').getBoundingClientRect().height").toFloat() > 20)
+            check(eval(web!!, "document.querySelector('#root').getBoundingClientRect().height").toFloat() > 300)
+            val screenshot = owner.uiAutomation.takeScreenshot()
+            check(screenshot != null) { "没有取得实际窗口截图" }
+            val pixels = screenshot.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+            val lineRect = JSONObject(decoded(eval(web!!, "JSON.stringify(document.querySelector('.cm-line').getBoundingClientRect().toJSON())")))
+            val origin = IntArray(2)
+            var viewWidth = 0
+            owner.runOnMainSync { web!!.getLocationOnScreen(origin); viewWidth = web!!.width }
+            val scale = viewWidth / eval(web!!, "window.innerWidth").toFloat()
+            val top = (origin[1] + lineRect.getDouble("top") * scale).toInt().coerceIn(0, pixels.height - 1)
+            val bottom = (top + maxOf(50, (lineRect.getDouble("height") * scale).toInt())).coerceAtMost(pixels.height)
+            var ink = 0
+            var paper = 0
+            for (y in top until bottom) for (x in 0 until minOf(pixels.width, 900)) {
+                val color = pixels.getPixel(x, y)
+                if (android.graphics.Color.red(color) < 160 && android.graphics.Color.green(color) < 160) ink++
+                if (android.graphics.Color.red(color) > 220 && android.graphics.Color.green(color) > 220) paper++
+            }
+            File(testContext.filesDir, "test-editor-visible.png").outputStream().use { screenshot.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            check(ink > 80 && paper > 200) { "编辑器窗口没有可见代码：ink=$ink paper=$paper top=$top bottom=$bottom" }
+            pixels.recycle(); screenshot.recycle()
             eval(web!!, "window.JiuLiEditor.command('format'); 'submitted'")
             check(bridge.formatted.await(15, TimeUnit.SECONDS) && bridge.error == "格式化完成，可撤回") { bridge.error }
             val formatted = decoded(eval(web!!, "window.JiuLiEditor.getText()"))
@@ -72,7 +103,7 @@ class FeatureChecks(private val owner: Instrumentation) {
             check(bridge.saved.await(5, TimeUnit.SECONDS))
             check(bridge.value == """{"a":1,"b":[2,3]}""")
             check(decoded(eval(web!!, "document.body.style.background")).contains("40"))
-        } finally { owner.runOnMainSync { web?.destroy() } }
+        } finally { owner.runOnMainSync { web?.destroy(); host.finish() } }
     }
     private fun eval(web: WebView, script: String): String {
         val done = CountDownLatch(1)
@@ -148,6 +179,45 @@ class FeatureChecks(private val owner: Instrumentation) {
             delay(600)
             task.cancelAndJoin()
             check(!manager.state.value.busy) { "取消后文件操作锁未释放" }
+        }
+    }
+    private fun background() {
+        val file = File(testContext.cacheDir, "crop-reader-test.png")
+        val bitmap = android.graphics.Bitmap.createBitmap(120, 80, android.graphics.Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(android.graphics.Color.MAGENTA)
+        try {
+            file.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            val decoded = com.hlz7.jiuli.ui.decodeBackground(testContext, android.net.Uri.fromFile(file))
+            check(decoded.width == 120 && decoded.height == 80)
+            decoded.recycle()
+        } finally { bitmap.recycle(); file.delete() }
+    }
+    private fun storage(): Unit = runBlocking {
+        val denied = File(testContext.cacheDir, "storage-denied-fixture").apply { mkdirs() }
+        File(denied, "fixture").writeText("test")
+        try {
+            android.system.Os.chmod(denied.path, 0)
+            val storage = AppStorage(testContext)
+            val snapshot = storage.inspect()
+            check(snapshot.second.size >= 8 && snapshot.first > 0)
+            check(snapshot.second.any { it.id == "media" })
+            check(storage.skippedEntries > 0) { "未记录无权限目录" }
+        } finally { android.system.Os.chmod(denied.path, 448); denied.deleteRecursively() }
+    }
+    private fun updateSettings() {
+        val ncName = "fixture-nc-source"
+        val updateName = "fixture-update-source"
+        try {
+            val nc = SourcePreferences(testContext, ncName, "test/nc")
+            val update = SourcePreferences(testContext, updateName, "test/app")
+            nc.save(ProtocolSource(repository = "test/nc", token = "fixture-nc-secret"))
+            update.save(ProtocolSource(repository = "test/app", proxy = "https://proxy.invalid/{encodedUrl}", token = "fixture-update-secret"))
+            check(nc.load().repository == "test/nc" && nc.load().token == "fixture-nc-secret")
+            check(update.load().repository == "test/app" && update.load().token == "fixture-update-secret")
+            check(!testContext.getSharedPreferences(updateName, 0).all.values.joinToString().contains("fixture-update-secret"))
+        } finally {
+            testContext.getSharedPreferences(ncName, 0).edit().clear().commit()
+            testContext.getSharedPreferences(updateName, 0).edit().clear().commit()
         }
     }
     private fun await(condition: () -> Boolean) {
