@@ -1,0 +1,86 @@
+package com.hlz7.jiuli.protocol
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class MessagePart(val type: String, val data: JSONObject) {
+    fun value(key: String) = data.optString(key).takeUnless { it == "null" }.orEmpty()
+}
+
+object MessageContent {
+    fun parts(message: MessageEnvelope): List<MessagePart> {
+        val raw = runCatching { JSONObject(message.rawJson) }.getOrNull()
+        val source = raw?.optJSONArray("message") ?: raw?.optJSONArray("segments")
+            ?: raw?.optJSONArray("raw_segments") ?: raw?.optJSONArray("content")
+        if (source != null) return parse(source)
+        return cq(raw?.optString("raw_message")?.ifBlank { message.text } ?: message.text)
+    }
+
+    fun parse(array: JSONArray): List<MessagePart> = (0 until array.length()).mapNotNull { index ->
+        val item = array.optJSONObject(index) ?: return@mapNotNull (array.opt(index) as? String)?.let { MessagePart("text", JSONObject().put("text", it)) }
+        MessagePart(item.optString("type", "unknown"), item.optJSONObject("data") ?: item)
+    }
+
+    fun cq(text: String): List<MessagePart> {
+        val result = mutableListOf<MessagePart>()
+        var end = 0
+        Regex("\\[CQ:([a-zA-Z_]+)((?:,[^\\]]*)?)\\]").findAll(text).take(1000).forEach { match ->
+            if (match.range.first > end) result += MessagePart("text", JSONObject().put("text", unescape(text.substring(end, match.range.first))))
+            val data = JSONObject()
+            match.groupValues[2].removePrefix(",").split(',').filter { '=' in it }.forEach {
+                data.put(it.substringBefore('='), unescape(it.substringAfter('=')))
+            }
+            result += MessagePart(match.groupValues[1], data)
+            end = match.range.last + 1
+        }
+        if (end < text.length) result += MessagePart("text", JSONObject().put("text", unescape(text.substring(end))))
+        return result
+    }
+
+    private fun unescape(value: String) = value.replace("&#91;", "[").replace("&#93;", "]").replace("&#44;", ",").replace("&amp;", "&")
+    fun segment(type: String, key: String, value: String): JSONObject = JSONObject().put("type", type).put("data", JSONObject().put(key, value))
+    fun summary(array: JSONArray): String = if (parse(array).any { it.type == "node" }) "[合并转发 · ${array.length()} 条]" else parse(array).joinToString("") { part ->
+        when (part.type) {
+            "text" -> part.value("text")
+            "at" -> "@${part.value("qq")}"
+            "reply" -> "[引用]"
+            "image", "flash", "bface" -> "[图片]"
+            "record", "voice" -> "[语音]"
+            "forward", "node" -> "[合并转发]"
+            "video" -> "[视频]"
+            "poke" -> "[戳一戳]"
+            "face" -> "[表情 ${part.value("id")}]"
+            "file" -> "[文件 ${part.value("name")}]"
+            else -> "[${part.type}]"
+        }
+    }
+
+    fun icqq(array: JSONArray): JSONArray = JSONArray().apply {
+        parse(array).forEach { part -> put(JSONObject(part.data.toString()).put("type", part.type)) }
+    }
+
+    fun wire(array: JSONArray): JSONArray = JSONArray(array.toString()).apply {
+        fun clean(value: Any?) {
+            when (value) {
+                is JSONObject -> value.keys().asSequence().toList().forEach { key ->
+                    if (key.startsWith("_app_")) value.remove(key) else clean(value.opt(key))
+                }
+                is JSONArray -> for (index in 0 until value.length()) clean(value.opt(index))
+            }
+        }
+        clean(this)
+    }
+
+    /** Do not persist outgoing inline media payloads in the encrypted message database. */
+    fun historySegments(array: JSONArray): JSONArray = JSONArray(array.toString()).apply {
+        fun trim(value: Any?) {
+            when (value) {
+                is JSONObject -> value.keys().asSequence().toList().forEach { key ->
+                    if (value.optString(key).startsWith("base64://")) value.remove(key) else trim(value.opt(key))
+                }
+                is JSONArray -> for (i in 0 until value.length()) trim(value.opt(i))
+            }
+        }
+        trim(this)
+    }
+}

@@ -4,6 +4,12 @@ import org.junit.Test
 import org.junit.Assert.assertThrows
 
 class ProtocolSecurityTest {
+    @Test fun acceptsTheScreenshotPublicHttpAddressOnlyWithExplicitPerConnectionConsent() {
+        val config = ProtocolConfig(ProtocolKind.ICQQ_WEB, "http://203.0.113.10:2336/hl-icqq-web",
+            "ws://203.0.113.10:2336/hl-icqq-web-ws", selfId = "123456", allowPublicHttp = true)
+        ProtocolSecurity.validate(config)
+        assertThrows(IllegalArgumentException::class.java) { ProtocolSecurity.validate(config.copy(allowPublicHttp = false, allowLanHttp = true)) }
+    }
     @Test fun rejectsPlainHttpForPublicHosts() {
         assertThrows(IllegalArgumentException::class.java) {
             ProtocolSecurity.validate(ProtocolConfig(ProtocolKind.ONEBOT_V11, "http://example.com"))

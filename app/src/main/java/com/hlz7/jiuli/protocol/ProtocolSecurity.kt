@@ -24,11 +24,11 @@ object ProtocolSecurity {
     private fun validateTransport(config: ProtocolConfig) {
         val api = URI(config.baseUrl)
         require(api.scheme in setOf("https", "http") && !api.host.isNullOrBlank() && api.userInfo == null) { "请输入有效的 HTTP 或 HTTPS 地址" }
-        if (api.scheme == "http") require(config.allowLanHttp && isLocalHost(api.host)) { "公网连接必须使用 HTTPS；HTTP 仅允许显式启用的本机或局域网地址" }
+        if (api.scheme == "http") require(config.allowPublicHttp || (config.allowLanHttp && isLocalHost(api.host))) { "此地址使用 HTTP；请使用 HTTPS，或在下方明确授权此连接使用明文传输" }
         if (config.eventWebSocketUrl.isNotBlank()) {
             val ws = URI(config.eventWebSocketUrl)
             require(ws.scheme in setOf("wss", "ws") && !ws.host.isNullOrBlank() && ws.userInfo == null && ws.rawQuery == null && ws.fragment == null) { "事件 WebSocket 地址无效，不能包含凭据、查询参数或片段" }
-            if (ws.scheme == "ws") require(config.allowLanHttp && isLocalHost(ws.host)) { "公网事件连接必须使用 WSS" }
+            if (ws.scheme == "ws") require(config.allowPublicHttp || (config.allowLanHttp && isLocalHost(ws.host))) { "事件连接使用 WS，请使用 WSS 或明确授权明文连接" }
         }
         require(api.rawQuery == null && api.fragment == null) { "服务地址不能包含查询参数或片段；令牌请填入专用字段" }
         require(config.accessToken.length <= 4096 && config.accessToken.none { it == '\n' || it == '\r' }) { "访问令牌格式无效" }
@@ -48,6 +48,7 @@ object ProtocolSecurity {
             if (config.selfId.isBlank()) validateTransport(config) else validate(config)
             array.put(JSONObject().put("kind", config.kind.name).put("baseUrl", config.baseUrl)
                 .put("eventWebSocketUrl", config.eventWebSocketUrl).put("selfId", config.selfId).put("allowLanHttp", config.allowLanHttp)
+                .put("allowPublicHttp", config.allowPublicHttp)
                 .put("secret", encrypt(config.accessToken)))
         }
         val saved = context.getSharedPreferences("protocol_connections", Context.MODE_PRIVATE).edit()
@@ -61,8 +62,20 @@ object ProtocolSecurity {
         return (0 until array.length()).map { i ->
             val obj = array.getJSONObject(i)
             ProtocolConfig(ProtocolKind.valueOf(obj.getString("kind")), obj.getString("baseUrl"),
-                obj.optString("eventWebSocketUrl"), decrypt(obj.optString("secret")), obj.optBoolean("allowLanHttp"), obj.optString("selfId"))
+                obj.optString("eventWebSocketUrl"), decrypt(obj.optString("secret")), obj.optBoolean("allowLanHttp"), obj.optString("selfId"), obj.optBoolean("allowPublicHttp"))
         }
+    }
+
+    fun normalizeBase(raw: String, kind: ProtocolKind): String {
+        var value = raw.trim().trimEnd('/')
+        if (!value.contains("://")) value = "http://$value"
+        val uri = URI(value)
+        require(!uri.host.isNullOrBlank() && uri.userInfo == null && uri.rawQuery == null && uri.fragment == null) { "地址格式无效，请将令牌填入专用字段" }
+        if (kind == ProtocolKind.ICQQ_WEB && uri.path.isNullOrBlank()) {
+            val port = if (uri.port < 0 && uri.scheme == "http") 2336 else uri.port
+            value = URI(uri.scheme, null, uri.host, port, "/hl-icqq-web", null, null).toString()
+        }
+        return value
     }
 
     private fun key(): SecretKey {
@@ -75,13 +88,13 @@ object ProtocolSecurity {
         return generator.generateKey()
     }
 
-    private fun encrypt(text: String): String {
+    internal fun encrypt(text: String): String {
         if (text.isEmpty()) return ""
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
         return Base64.encodeToString(cipher.iv + cipher.doFinal(text.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
     }
 
-    private fun decrypt(value: String): String {
+    internal fun decrypt(value: String): String {
         if (value.isEmpty()) return ""
         val all = Base64.decode(value, Base64.NO_WRAP)
         require(all.size > 12) { "加密令牌数据无效" }

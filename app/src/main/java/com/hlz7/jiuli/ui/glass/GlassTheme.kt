@@ -13,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -84,18 +85,27 @@ fun LiquidGlassTheme(
     tokens: GlassTokens = remember { GlassTokens() },
     motionEnabled: Boolean = true,
     blurEnabled: Boolean = true,
+    backgroundLayer: @Composable BoxScope.() -> Unit = {},
     content: @Composable BoxScope.() -> Unit,
 ) {
     val colors = remember(darkTheme, accent) { palette(darkTheme, accent) }
-    val scheme = remember(darkTheme, colors) {
+    val scheme = remember(darkTheme, colors, tokens.glassOpacity) {
         val onAccent = if (colors.accent.luminance() > 0.179f) Color.Black else Color.White
         if (darkTheme) darkColorScheme(
             primary = colors.accent, onPrimary = onAccent, background = colors.background,
-            surface = colors.glass, onSurface = colors.text, onBackground = colors.text,
+            primaryContainer = lerp(colors.accent, colors.background, 0.78f), onPrimaryContainer = colors.text,
+            secondary = colors.accent, secondaryContainer = lerp(colors.accent, colors.background, 0.88f), onSecondaryContainer = colors.text,
+            surface = colors.glass.copy(alpha = tokens.glassOpacity), onSurface = colors.text, onBackground = colors.text,
+            surfaceContainer = colors.glass.copy(alpha = 0.75f), surfaceContainerLow = colors.glass.copy(alpha = 0.65f),
+            surfaceContainerHigh = colors.blue.copy(alpha = 0.75f), outlineVariant = colors.text.copy(alpha = 0.16f),
             onSurfaceVariant = colors.secondaryText,
         ) else lightColorScheme(
             primary = colors.accent, onPrimary = onAccent, background = colors.background,
-            surface = colors.glass, onSurface = colors.text, onBackground = colors.text,
+            primaryContainer = lerp(colors.accent, colors.background, 0.85f), onPrimaryContainer = colors.text,
+            secondary = colors.accent, secondaryContainer = lerp(colors.accent, colors.background, 0.91f), onSecondaryContainer = colors.text,
+            surface = colors.glass.copy(alpha = tokens.glassOpacity), onSurface = colors.text, onBackground = colors.text,
+            surfaceContainer = colors.glass.copy(alpha = 0.75f), surfaceContainerLow = colors.glass.copy(alpha = 0.65f),
+            surfaceContainerHigh = colors.blue.copy(alpha = 0.75f), outlineVariant = colors.text.copy(alpha = 0.16f),
             onSurfaceVariant = colors.secondaryText,
         )
     }
@@ -106,7 +116,7 @@ fun LiquidGlassTheme(
     ) {
         MaterialTheme(colorScheme = scheme) {
             CompositionLocalProvider(LocalContentColor provides colors.text) {
-                GlassBackdrop(blurEnabled = blurEnabled, content = content)
+                GlassBackdrop(blurEnabled = blurEnabled, backgroundLayer = backgroundLayer, content = content)
             }
         }
     }

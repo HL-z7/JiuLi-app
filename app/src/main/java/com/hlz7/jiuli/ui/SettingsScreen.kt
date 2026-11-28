@@ -56,7 +56,10 @@ fun SettingsScreen(state: RuntimeState, protocols: ProtocolUiState, appearance: 
             }
         }
         item { SectionHeading("存储与运行") }
+        item { AppearancePanel(appearance, onAppearance) }
         item { WorkspaceCard(state, workspace) }
+        item { StoragePanel() }
+        item { AppUpdatePanel() }
         item {
             Panel {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {

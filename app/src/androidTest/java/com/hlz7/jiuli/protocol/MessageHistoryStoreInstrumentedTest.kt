@@ -12,13 +12,16 @@ import java.io.File
 import java.nio.file.Files
 
 class MessageHistoryStoreInstrumentation : Instrumentation() {
+    private var features = false
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
+        features = arguments?.getString("features") == "true"
         Log.i("JiuLiHistoryTest", "instrumentation created")
         start()
     }
 
     override fun onStart() {
+        if (features) { com.hlz7.jiuli.FeatureChecks(this).run(); return }
         Log.i("JiuLiHistoryTest", "instrumentation started")
         val results = Bundle()
         try {

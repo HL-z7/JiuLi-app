@@ -10,8 +10,8 @@ android {
         applicationId = "com.hlz7.jiuli"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.4.0"
+        versionCode = 5
+        versionName = "0.5.0"
         testInstrumentationRunner = "com.hlz7.jiuli.protocol.MessageHistoryStoreInstrumentation"
     }
     compileOptions {
@@ -42,6 +42,8 @@ dependencies {
     implementation(libs.androidx.compose.material.icons)
     implementation(libs.okhttp)
     implementation(libs.haze)
+    implementation(libs.coil.compose)
+    implementation(libs.coil.gif)
     implementation("org.apache.commons:commons-compress:1.27.1")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

@@ -23,18 +23,7 @@ private val jsonType = "application/json; charset=utf-8".toMediaType()
 private const val MAX_RESPONSE_BYTES = 8L * 1024 * 1024
 
 private fun normalizedTime(value: Long): Long = if (value in 1..9_999_999_999L) value * 1000 else value
-private fun flattenSegments(segments: JSONArray?): String = buildString {
-    if (segments == null) return@buildString
-    for (i in 0 until segments.length()) {
-        val segment = segments.optJSONObject(i) ?: continue
-        when (segment.optString("type")) {
-            "text" -> append(segment.optString("text").ifBlank { segment.optJSONObject("data")?.optString("text").orEmpty() })
-            "image" -> append("[图片]")
-            "at" -> append("@${segment.optString("qq")}")
-            else -> append("[${segment.optString("type")}] ")
-        }
-    }
-}
+private fun flattenSegments(segments: JSONArray?): String = MessageContent.summary(segments ?: JSONArray())
 
 abstract class BaseProtocolAdapter : ProtocolAdapter {
     protected val mutableConnection = MutableStateFlow("未连接")
@@ -152,6 +141,14 @@ abstract class BaseProtocolAdapter : ProtocolAdapter {
         }
     }
 
+    protected fun rejectSocket(generation: Long, message: String) = synchronized(lifecycleLock) {
+        if (!isCurrentLocked(generation)) return@synchronized
+        connectionGeneration++
+        reconnectRequest = null
+        socket?.cancel(); socket = null
+        mutableConnection.value = message
+    }
+
     protected fun remember(message: MessageEnvelope, expectedGeneration: Long? = null) {
         synchronized(lifecycleLock) {
             if (config == null || (expectedGeneration != null && connectionGeneration != expectedGeneration)) return
@@ -186,7 +183,14 @@ abstract class BaseProtocolAdapter : ProtocolAdapter {
             val builder = headers(Request.Builder().url(url), token)
             val request = if (payload == null) builder.get().build() else builder.post(payload.toString().toRequestBody(jsonType)).build()
             client.newCall(request).execute().use { response ->
-                check(response.isSuccessful) { "HTTP ${response.code}，请检查协议地址与访问权限" }
+                if (!response.isSuccessful) {
+                    val reason = response.body?.source()?.let { source ->
+                        source.request(8192); source.buffer.clone().readUtf8().take(8192)
+                    }.orEmpty()
+                    val detail = runCatching { JSONObject(reason).optString("error").ifBlank { JSONObject(reason).optString("message") } }.getOrDefault("")
+                    val safe = if (token.isBlank()) detail else detail.replace(token, "[已隐藏]")
+                    error("HTTP ${response.code}${safe.take(250).takeIf(String::isNotBlank)?.let { " · $it" } ?: "，请检查协议地址与权限"}")
+                }
         val body = response.body ?: error("协议响应为空")
                 val source = body.source()
                 check(!source.request(MAX_RESPONSE_BYTES + 1)) { "协议响应超过大小限制" }
@@ -201,6 +205,24 @@ abstract class BaseProtocolAdapter : ProtocolAdapter {
 
     protected fun parseEvent(obj: JSONObject): MessageEnvelope? {
         val postType = obj.optString("post_type")
+        val expectedSelf = config?.selfId.orEmpty()
+        if (expectedSelf.isNotBlank() && obj.optString("self_id") != expectedSelf) return null
+        if (postType == "notice") {
+            val kind = obj.optString("notice_type")
+            val poke = kind == "notify" && obj.optString("sub_type") == "poke"
+            val recall = kind in setOf("group_recall", "friend_recall")
+            if (!poke && !recall) return null
+            val group = obj.optLong("group_id") > 0
+            val actor = obj.optString("user_id")
+            val target = obj.optString("target_id")
+            val peer = if (group) obj.optString("group_id") else if (actor == expectedSelf) target else actor
+            if (peer.isBlank()) return null
+            val notice = JSONObject(obj.toString()).put("_app_notice", true)
+            if (recall) notice.put("_app_recall", obj.optString("message_id"))
+            return MessageEnvelope("notice:${obj.optLong("time")}:${obj.toString().hashCode()}", "${if (group) "group" else "private"}:$peer",
+                actor, actor, if (poke) "$actor 戳了戳 ${if (target == expectedSelf) "我" else target}" else "一条消息已被撤回",
+                false, normalizedTime(obj.optLong("time")), notice.toString())
+        }
         if (postType !in setOf("message", "message_sent")) return null
         val expectedSelfId = config?.selfId.orEmpty()
         if (expectedSelfId.isNotBlank() && obj.optString("self_id") != expectedSelfId) return null
@@ -216,25 +238,14 @@ abstract class BaseProtocolAdapter : ProtocolAdapter {
         }
         if (id.isBlank()) return null
         val segments = obj.optJSONArray("message") ?: JSONArray()
-        val text = buildString {
-            for (i in 0 until segments.length()) {
-                val segment = segments.optJSONObject(i) ?: continue
-                val data = segment.optJSONObject("data") ?: JSONObject()
-                when (segment.optString("type")) {
-                    "text" -> append(data.optString("text"))
-                    "at" -> append("@${data.optString("qq")}")
-                    "image" -> append("[图片]")
-                    "record", "voice" -> append("[语音]")
-                    "video" -> append("[视频]")
-                    "face" -> append("[表情]")
-                    else -> append("[${segment.optString("type")}]")
-                }
-            }
-        }
+        val text = MessageContent.summary(segments)
         return MessageEnvelope(obj.optString("message_id"),
             "${if (group) "group" else "private"}:$id", obj.optString("user_id"), sender.optString("card").ifBlank { sender.optString("nickname") },
             text.ifBlank { obj.optString("raw_message").ifBlank { (obj.opt("message") as? String).orEmpty() } },
-            outgoing || obj.optString("self_id") == obj.optString("user_id"), normalizedTime(obj.optLong("time")), obj.toString())
+            outgoing || obj.optString("self_id") == obj.optString("user_id"), normalizedTime(obj.optLong("time")),
+            JSONObject(obj.toString()).apply {
+                if (obj.optJSONArray("message") != null) put("message", MessageContent.wire(obj.getJSONArray("message")))
+            }.toString())
     }
 }
 
@@ -253,17 +264,65 @@ class OneBotV11Adapter : BaseProtocolAdapter() {
     }
 
     override suspend fun sendMessage(sessionId: String, isGroup: Boolean, message: String): Result<MessageEnvelope> {
+        return sendSegments(ChatSession(sessionId, sessionId, isGroup),
+            JSONArray().put(MessageContent.segment("text", "text", message)))
+    }
+
+    override suspend fun sendSegments(session: ChatSession, segments: JSONArray): Result<MessageEnvelope> {
         val cfg = config ?: return Result.failure(IllegalStateException("尚未连接协议端"))
-        val target = sessionId.substringAfter(':').toLongOrNull()?.takeIf { it > 0 }
+        val target = session.id.substringAfter(':').toLongOrNull()?.takeIf { it > 0 }
             ?: return Result.failure(IllegalArgumentException("会话 ID 必须是正整数"))
-        val payload = JSONObject().put(if (isGroup) "group_id" else "user_id", target)
-            .put("message", JSONArray().put(JSONObject().put("type", "text").put("data", JSONObject().put("text", message))))
-        return httpJson("${cfg.baseUrl.trimEnd('/')}/${if (isGroup) "send_group_msg" else "send_private_msg"}", cfg.accessToken, payload)
+        val forwarded = MessageContent.parse(segments).any { it.type == "node" }
+        val payload = JSONObject().put(if (session.isGroup) "group_id" else "user_id", target)
+            .put(if (forwarded) "messages" else "message", MessageContent.wire(segments))
+        val action = if (forwarded) { if (session.isGroup) "send_group_forward_msg" else "send_private_forward_msg" }
+            else if (session.isGroup) "send_group_msg" else "send_private_msg"
+        return httpJson("${cfg.baseUrl.trimEnd('/')}/$action", cfg.accessToken, payload)
             .mapCatching { response ->
                 check(response.optString("status", "ok") !in setOf("failed", "error") && response.optInt("retcode", 0) == 0) { response.optString("message", "OneBot API 返回失败") }
-                MessageEnvelope(response.optJSONObject("data")?.optString("message_id").orEmpty(), sessionId, "self", "我", message, true,
-                    System.currentTimeMillis(), response.toString())
+                MessageEnvelope(response.optJSONObject("data")?.optString("message_id").orEmpty(), session.id, cfg.selfId, "我", MessageContent.summary(segments), true,
+                    System.currentTimeMillis(), JSONObject().put("message", MessageContent.historySegments(segments)).toString())
             }
+    }
+
+    override suspend fun action(action: String, session: ChatSession?, params: JSONObject): Result<JSONObject> {
+        val cfg = config ?: return Result.failure(IllegalStateException("尚未连接协议端"))
+        val names = mapOf("forward" to "get_forward_msg", "recall" to "delete_msg", "poke" to "send_poke",
+            "members" to "get_group_member_list", "groupInfo" to "get_group_info", "account" to "get_login_info",
+            "status" to "get_status", "version" to "get_version_info", "message" to "get_msg",
+            "image" to "get_image", "record" to "get_record", "groupFile" to "get_group_file_url")
+        val endpoint = names[action] ?: return Result.failure(UnsupportedOperationException("协议操作未支持：$action"))
+        val body = JSONObject(params.toString())
+        if (action == "record" && !body.has("out_format")) body.put("out_format", "mp3")
+        if (session?.isGroup == true && action in setOf("members", "groupInfo", "poke", "groupFile"))
+            body.put("group_id", session.id.substringAfter(':').toLong())
+        if (action == "poke" && session?.isGroup != true) body.put("user_id", session?.id?.substringAfter(':')?.toLong())
+        if (action == "forward" && !body.has("message_id")) body.put("message_id", body.optString("id"))
+        return httpJson("${cfg.baseUrl.trimEnd('/')}/$endpoint", cfg.accessToken, body).mapCatching { response ->
+            check(response.optString("status", "ok") !in setOf("failed", "error") && response.optInt("retcode") == 0) {
+                response.optString("message").ifBlank { "协议端不支持此能力或权限不足（${response.optInt("retcode")}）" }
+            }
+            response.optJSONObject("data") ?: JSONObject().put("items", response.optJSONArray("data") ?: JSONArray())
+        }
+    }
+
+    override suspend fun getHistory(sessionId: String, isGroup: Boolean, limit: Int): Result<List<MessageEnvelope>> {
+        val cfg = config ?: return super.getHistory(sessionId, isGroup, limit)
+        if (cfg.kind != ProtocolKind.NAPCAT) return super.getHistory(sessionId, isGroup, limit)
+        val endpoint = if (isGroup) "get_group_msg_history" else "get_friend_msg_history"
+        return httpJson("${cfg.baseUrl.trimEnd('/')}/$endpoint", cfg.accessToken,
+            JSONObject().put(if (isGroup) "group_id" else "user_id", sessionId.substringAfter(':').toLong())
+                .put("count", limit.coerceIn(1, 100))).mapCatching { response ->
+            check(response.optInt("retcode") == 0) { response.optString("message", "历史消息接口不可用") }
+            val items = response.optJSONObject("data")?.optJSONArray("messages") ?: JSONArray()
+            (0 until items.length()).mapNotNull { index ->
+                val item = items.optJSONObject(index) ?: return@mapNotNull null
+                item.put("self_id", cfg.selfId).put("post_type", "message").put("message_type", if (isGroup) "group" else "private")
+                if (isGroup) item.put("group_id", sessionId.substringAfter(':'))
+                else if (item.optString("user_id") == cfg.selfId) item.put("post_type", "message_sent").put("target_id", sessionId.substringAfter(':'))
+                parseEvent(item)
+            }
+        }
     }
 
     private fun requireOneBotData(response: JSONObject): JSONArray {
@@ -319,8 +378,22 @@ class IcqqWebAdapter : BaseProtocolAdapter() {
         val request = headers(Request.Builder().url(wsUrl), config.accessToken).build()
         openSocket(request, generation, onOpen = { webSocket -> watch(webSocket, selectedSession) }) { text ->
             runCatching { JSONObject(text) }.getOrNull()?.let { obj ->
+                if (obj.optString("type") == "auth_error") {
+                    rejectSocket(generation, "鉴权失败：${obj.optString("error", "令牌无效或权限不足")}")
+                    return@let
+                }
                 val eventSelfId = obj.optString("selfId")
                 val type = obj.optString("type")
+                if ((eventSelfId.isBlank() || eventSelfId == selfId) && type == "message_recalled") {
+                    val group = obj.optString("groupId").isNotBlank()
+                    val peer = obj.optString(if (group) "groupId" else "privateUserId")
+                    val raw = JSONObject(obj.toString()).put("_app_notice", true)
+                        .put("_app_recall", obj.optString("message_id").ifBlank { obj.optString("msg_idx") })
+                    if (peer.isNotBlank()) remember(MessageEnvelope("notice:recall:${obj.optString("message_id")}:${obj.optLong("recall_time")}",
+                        "${if (group) "group" else "private"}:$peer", "", "", "一条消息已被撤回", false,
+                        normalizedTime(obj.optLong("recall_time")), raw.toString()), generation)
+                    return@let
+                }
                 if ((eventSelfId.isBlank() || eventSelfId == selfId) && (type == "new_message" || type == "new_private_message")) {
                     val group = type == "new_message"
                     val msg = obj.optJSONObject("message") ?: obj.optJSONObject("data")?.optJSONObject("message")
@@ -333,22 +406,74 @@ class IcqqWebAdapter : BaseProtocolAdapter() {
                         msg.optString("nickname").ifBlank { msg.optString("sender_name") },
                         msg.optString("raw_message").ifBlank { flattenSegments(msg.optJSONArray("message")) },
                         msg.optBoolean("me") || msg.optBoolean("is_bot") || userId == selfId,
-                        normalizedTime(msg.optLong("timestamp", msg.optLong("time"))), msg.toString()), generation)
+                        normalizedTime(msg.optLong("timestamp", msg.optLong("time"))),
+                        JSONObject(msg.toString()).apply {
+                            val segments = msg.optJSONArray("message") ?: msg.optJSONArray("segments")
+                            if (segments != null) put("message", MessageContent.wire(segments))
+                        }.toString()), generation)
                 }
             }
         }
     }
 
     override suspend fun sendMessage(sessionId: String, isGroup: Boolean, message: String): Result<MessageEnvelope> {
+        return sendSegments(ChatSession(sessionId, sessionId, isGroup), JSONArray().put(MessageContent.segment("text", "text", message)))
+    }
+
+    override suspend fun sendSegments(session: ChatSession, segments: JSONArray): Result<MessageEnvelope> {
         val cfg = config ?: return Result.failure(IllegalStateException("尚未连接协议端"))
-        val target = sessionId.substringAfter(':')
-        val path = if (isGroup) "group" else "private"
-        val body = JSONObject().put("segments", JSONArray().put(JSONObject().put("type", "text").put("text", message)))
-        return httpJson("${cfg.baseUrl.trimEnd('/')}/api/bot/$selfId/$path/$target/send", cfg.accessToken, body)
+        val target = session.id.substringAfter(':')
+        val path = if (session.isGroup) "group" else "private"
+        val parts = MessageContent.parse(segments)
+        val forward = parts.any { it.type == "node" }
+        val body = if (forward) JSONObject().put("chatType", path).put("targetId", target).put("send", true)
+            .put("nodes", JSONArray().apply {
+                parts.filter { it.type == "node" }.forEach { part ->
+                    val content = part.data.optJSONArray("content") ?: JSONArray()
+                    put(JSONObject().put("user_id", part.value("uin").ifBlank { part.value("user_id") }.ifBlank { selfId })
+                        .put("nickname", part.value("name").ifBlank { part.value("nickname") }).put("message", MessageContent.icqq(MessageContent.wire(content))))
+                }
+            })
+        else JSONObject().put("segments", MessageContent.icqq(MessageContent.wire(segments)))
+        val endpoint = if (forward) "/api/bot/$selfId/fake-forward" else "/api/bot/$selfId/$path/$target/send"
+        return httpJson("${cfg.baseUrl.trimEnd('/')}$endpoint", cfg.accessToken, body)
             .mapCatching { result ->
-                check(result.optBoolean("success", false)) { result.optString("error").ifBlank { "icqq-web 消息发送失败" } }
-                MessageEnvelope(result.optString("message_id"), sessionId, selfId, "我", message, true, System.currentTimeMillis(), result.toString())
+                check(result.optBoolean("success", result.optBoolean("ok"))) { result.optString("error").ifBlank { "icqq-web 消息发送失败" } }
+                MessageEnvelope(result.optString("message_id"), session.id, selfId, "我", MessageContent.summary(segments), true,
+                    System.currentTimeMillis(), JSONObject().put("message", MessageContent.historySegments(segments)).toString())
             }
+    }
+
+    override suspend fun action(action: String, session: ChatSession?, params: JSONObject): Result<JSONObject> {
+        val cfg = config ?: return Result.failure(IllegalStateException("尚未连接协议端"))
+        val target = session?.id?.substringAfter(':').orEmpty()
+        val chat = if (session?.isGroup == true) "group" else "private"
+        val id = URLEncoder.encode(params.optString("id"), "UTF-8")
+        val endpoint = when (action) {
+            "forward" -> "/api/bot/$selfId/forward/$id"
+            "recall" -> "/api/bot/$selfId/$chat/$target/recall"
+            "poke" -> "/api/bot/$selfId/$chat/$target/poke"
+            "members" -> "/api/bot/$selfId/group/$target/members"
+            "groupInfo" -> "/api/bot/$selfId/group/$target/info"
+            "account" -> "/api/bots"
+            "status" -> "/api/system-info"
+            "record", "video", "file" -> {
+                val query = okhttp3.HttpUrl.Builder().scheme("https").host("query.invalid")
+                listOf("file", "fid", "md5", "seq", "seconds", "url").forEach { key ->
+                    params.optString(key).takeIf(String::isNotBlank)?.let { query.addQueryParameter(key, it) }
+                }
+                query.addQueryParameter("chatType", chat).addQueryParameter("targetId", target)
+                "/api/bot/$selfId/${if (action == "file") "file" else action}-url?${query.build().encodedQuery}"
+            }
+            else -> return Result.failure(UnsupportedOperationException("icqq-web 未提供此操作"))
+        }
+        return httpJson(cfg.baseUrl.trimEnd('/') + endpoint, cfg.accessToken,
+            if (action in setOf("recall", "poke")) params else null).mapCatching { result ->
+            check(!result.has("error") && result.optBoolean("success", result.optBoolean("ok", true))) {
+                result.optString("error", "协议操作失败")
+            }
+            result
+        }
     }
 
     override suspend fun select(session: ChatSession) {
@@ -367,7 +492,11 @@ class IcqqWebAdapter : BaseProtocolAdapter() {
                     val msg = messages.optJSONObject(index) ?: return@mapNotNull null
                     MessageEnvelope(msg.optString("message_id", msg.optString("msg_idx")), sessionId,
                         msg.optString("user_id"), msg.optString("nickname"), msg.optString("raw_message").ifBlank { flattenSegments(msg.optJSONArray("message")) },
-                        msg.optBoolean("me") || msg.optBoolean("is_bot"), normalizedTime(msg.optLong("timestamp", msg.optLong("time"))), msg.toString())
+                        msg.optBoolean("me") || msg.optBoolean("is_bot"), normalizedTime(msg.optLong("timestamp", msg.optLong("time"))),
+                        JSONObject(msg.toString()).apply {
+                            val segments = msg.optJSONArray("message") ?: msg.optJSONArray("segments")
+                            if (segments != null) put("message", MessageContent.wire(segments))
+                        }.toString())
                 }
             }
     }
@@ -378,14 +507,17 @@ class IcqqWebAdapter : BaseProtocolAdapter() {
         val bots = httpJson("$base/api/bots", cfg.accessToken).mapCatching { it.optJSONArray("bots") ?: JSONArray() }
         return bots.mapCatching { array ->
             val values = mutableListOf<ChatSession>()
+            var found = false
             for (i in 0 until array.length()) {
                 val id = array.optJSONObject(i)?.optString("self_id")?.ifBlank { array.optJSONObject(i)?.optString("uin") }.orEmpty()
                 if (id != selfId) continue
+                found = true
                 val groups = httpJson("$base/api/bot/$selfId/groups", cfg.accessToken).getOrThrow().optJSONArray("groups") ?: JSONArray()
                 val chats = httpJson("$base/api/bot/$selfId/private-chats", cfg.accessToken).getOrThrow().optJSONArray("chats") ?: JSONArray()
                 for (j in 0 until groups.length()) groups.optJSONObject(j)?.let { g -> val gid = g.optString("group_id"); if (gid.isNotBlank()) values += ChatSession("group:$gid", g.optString("group_name").ifBlank { gid }, true) }
                 for (j in 0 until chats.length()) chats.optJSONObject(j)?.let { c -> val uid = c.optString("user_id"); if (uid.isNotBlank()) values += ChatSession("private:$uid", c.optString("nickname").ifBlank { uid }, false) }
             }
+            check(found) { "协议端没有找到机器人 $selfId，请核对账号或在账号管理中查看实际在线账号" }
             values
         }
     }

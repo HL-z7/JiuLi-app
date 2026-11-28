@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="framework" path="jiuli-runtime/ubuntu/root/jiuli/" />
+    <cache-path name="media" path="media-exports/" />
+    <cache-path name="updates" path="updates/" />
+</paths>

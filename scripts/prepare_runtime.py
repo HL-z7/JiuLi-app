@@ -84,6 +84,8 @@ def main():
         target = 'aarch64-linux-android26' if abi == 'arm64-v8a' else 'x86_64-linux-android26'
         subprocess.run([str(clang), '--target=' + target, '-O2', '-fPIE', '-pie', '-Wl,-z,max-page-size=16384',
                         str(ROOT / 'native/process_runner.c'), '-o', str(output / 'libprocess-runner.so')], check=True)
+        subprocess.run([str(clang), '--target=' + target, '-O2', '-fPIE', '-pie', '-Wl,-z,max-page-size=16384',
+                        str(ROOT / 'native/terminal_runner.c'), '-o', str(output / 'libterminal-runner.so')], check=True)
         manifest[abi] = {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in output.glob('*.so')}
     embedded_lock = ROOT / 'app/src/main/assets/runtime/sources.lock.json'
     embedded_lock.write_text(json.dumps(lock, indent=2) + '\n')

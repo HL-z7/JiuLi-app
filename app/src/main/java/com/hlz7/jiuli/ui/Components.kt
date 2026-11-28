@@ -29,6 +29,9 @@ import androidx.compose.ui.unit.dp
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import com.hlz7.jiuli.ui.glass.GlassCard
+import com.hlz7.jiuli.ui.glass.GlassButton
+import com.hlz7.jiuli.ui.glass.GlassContainer
 
 val CardShape = RoundedCornerShape(24.dp)
 
@@ -40,6 +43,10 @@ fun isCompactHeight(): Boolean {
 
 @Composable
 fun Panel(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    if (LocalGlassEnabled.current) {
+        GlassCard(modifier.fillMaxWidth(), content = content)
+        return
+    }
     Surface(modifier.fillMaxWidth(), shape = CardShape, color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .6f))) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
@@ -92,6 +99,14 @@ fun StatusPill(label: String, modifier: Modifier = Modifier, active: Boolean = f
 
 @Composable
 fun ActionButton(text: String, icon: ImageVector, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+    if (LocalGlassEnabled.current) {
+        GlassButton(onClick, modifier.heightIn(min = 50.dp), enabled) {
+            Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(8.dp))
+            Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        return
+    }
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) .97f else 1f, tween(motionDuration(140)), label = "button-press")
@@ -107,6 +122,20 @@ fun ActionButton(text: String, icon: ImageVector, onClick: () -> Unit, modifier:
 @Composable
 fun LinkRow(icon: ImageVector, title: String, description: String, onClick: () -> Unit, modifier: Modifier = Modifier,
             badge: String? = null) {
+    if (LocalGlassEnabled.current) {
+        GlassContainer(modifier.fillMaxWidth(), onClick) {
+            Row(Modifier.fillMaxWidth().padding(17.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                IconTile(icon)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleMedium)
+                    Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                }
+                badge?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) }
+                Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        return
+    }
     Surface(onClick = onClick, modifier = modifier.fillMaxWidth(), shape = CardShape, color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .6f))) {
         Row(Modifier.padding(17.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {

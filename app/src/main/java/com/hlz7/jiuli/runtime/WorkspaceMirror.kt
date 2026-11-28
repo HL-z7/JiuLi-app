@@ -126,7 +126,8 @@ class WorkspaceMirror(context: Context) {
         } ?: error("无法读取文件夹，请重新授权")
     }
 
-    suspend fun previewText(path: List<String>): String {
+    suspend fun previewText(path: List<String>, limit: Int = MAX_PREVIEW_BYTES): String {
+        require(limit in 1..2 * 1024 * 1024)
         val (tree, entry) = resolve(path)
         require(entry.mime != DocumentsContract.Document.MIME_TYPE_DIR) { "文件夹不能预览为文本" }
         return resolver.openInputStream(documentUri(tree, entry.id))?.use { input ->
@@ -142,11 +143,50 @@ class WorkspaceMirror(context: Context) {
                     buffer[0] = single.toByte()
                     count = 1
                 }
-                require(output.size() + count <= MAX_PREVIEW_BYTES) { "文件超过 256 KiB，请用外部应用打开" }
+                require(output.size() + count <= limit) { "文件超过 ${limit / 1024} KiB，请用外部应用打开" }
                 output.write(buffer, 0, count)
             }
-            decodeTextPreview(output.toByteArray())
+            decodeTextPreview(output.toByteArray(), limit)
         } ?: error("无法读取所选文件")
+    }
+
+    suspend fun writeText(path: List<String>, text: String, expectedHash: String) {
+        require(path.isNotEmpty() && text.toByteArray().size <= 2 * 1024 * 1024) { "文件超过编辑大小限制" }
+        val original = previewText(path, 2 * 1024 * 1024)
+        check(RuntimeFiles.hash(original) == expectedHash) { "文件已被其他程序修改，请重新打开后再编辑" }
+        val (tree, entry) = resolve(path)
+        val (_, parent) = resolve(path.dropLast(1))
+        val stagingDirectory = File(app.cacheDir, "editor-${UUID.randomUUID()}").apply { check(mkdir()) }
+        val staging = File(stagingDirectory, entry.name)
+        try {
+            staging.writeText(text)
+            val job = currentCoroutineContext()[Job] ?: error("缺少编辑协程")
+            writeSafely(tree, parent.id, staging, entry, CopyStats({}, job))
+        } finally { staging.delete(); stagingDirectory.delete() }
+    }
+
+    suspend fun exportSelected(jiuliDirectory: File, relativePaths: Set<String>) {
+        val tree = selectedTree() ?: return
+        val localRoot = validatePrivateRoot(jiuliDirectory)
+        val job = currentCoroutineContext()[Job] ?: error("缺少同步协程")
+        val stats = CopyStats({}, job, WorkspaceIndex(app, tree))
+        val workspace = ensureDirectory(tree, DocumentsContract.getTreeDocumentId(tree), WORKSPACE_NAME)
+        try { relativePaths.forEach { relative ->
+            val parts = relative.split('/')
+            require(parts.size in 2..MAX_DEPTH && parts.first() in WORKSPACE_DIRS && parts.all(::isSafeName)) { "待同步文件路径无效" }
+            var source = localRoot
+            var parent = workspace
+            parts.dropLast(1).forEach { name ->
+                source = File(source, name)
+                validateLocalDirectory(localRoot, source)
+                check(source.isDirectory && !Files.isSymbolicLink(source.toPath())) { "待同步目录无效" }
+                parent = ensureDirectory(tree, parent, name)
+            }
+            source = File(source, parts.last())
+            validateLocalDirectory(localRoot, source)
+            check(source.isFile && !Files.isSymbolicLink(source.toPath())) { "待同步文件无效" }
+            writeSafely(tree, parent, source, findChild(tree, parent, source.name), stats, relative)
+        } } finally { stats.index?.save() }
     }
 
     suspend fun importInto(jiuliDirectory: File, onProgress: (String) -> Unit = {}): Int {
@@ -155,13 +195,13 @@ class WorkspaceMirror(context: Context) {
         val localRoot = validatePrivateRoot(jiuliDirectory)
         val rootId = DocumentsContract.getTreeDocumentId(tree)
         val workspaceId = ensureDirectory(tree, rootId, WORKSPACE_NAME)
-        val stats = CopyStats(onProgress, job)
-        WORKSPACE_DIRS.forEach { name ->
+        val stats = CopyStats(onProgress, job, WorkspaceIndex(app, tree))
+        try { WORKSPACE_DIRS.forEach { name ->
             val external = findChild(tree, workspaceId, name) ?: return@forEach
             require(external.mime == DocumentsContract.Document.MIME_TYPE_DIR) { "共享目录 $name 类型不正确" }
             val target = File(localRoot, name)
             importDirectory(tree, external.id, target, localRoot, stats)
-        }
+        } } finally { stats.index?.save() }
         onProgress("已从共享文件夹导入 ${stats.entries} 项")
         return stats.entries
     }
@@ -173,14 +213,14 @@ class WorkspaceMirror(context: Context) {
         val rootId = DocumentsContract.getTreeDocumentId(tree)
         val workspaceId = ensureDirectory(tree, rootId, WORKSPACE_NAME)
         val base = localRoot
-        val stats = CopyStats(onProgress, job)
-        WORKSPACE_DIRS.forEach { name ->
+        val stats = CopyStats(onProgress, job, WorkspaceIndex(app, tree))
+        try { WORKSPACE_DIRS.forEach { name ->
             val source = File(base, name)
             if (!source.exists()) return@forEach
             validateLocalDirectory(base, source)
             val externalId = ensureDirectory(tree, workspaceId, name)
             exportDirectory(tree, source, externalId, base, stats)
-        }
+        } } finally { stats.index?.save() }
         onProgress("已导出 ${stats.entries} 项到共享文件夹")
         return stats.entries
     }
@@ -195,6 +235,9 @@ class WorkspaceMirror(context: Context) {
             stats.ensureActive()
             require(stats.entries < MAX_ENTRIES) { "共享文件夹条目超过限制" }
             validateName(child.name)
+            if (child.name in setOf(".git", "node_modules")) return@forEach
+            if (target == File(localRoot, "plugins") && child.name in app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .getStringSet("disabledSharedPlugins", emptySet()).orEmpty()) return@forEach
             val destination = File(target, child.name)
             if (child.mime == DocumentsContract.Document.MIME_TYPE_DIR) {
                 importDirectory(tree, child.id, destination, localRoot, stats, depth + 1)
@@ -208,7 +251,18 @@ class WorkspaceMirror(context: Context) {
                     resolver.openInputStream(documentUri(tree, child.id))?.use { input ->
                         FileOutputStream(temporary).use { output -> copy(input, output, stats, child.name) }
                     } ?: error("无法读取共享文件：${child.name}")
-                    replaceLocalFile(localRoot, temporary, destination)
+                    require(!Files.isSymbolicLink(destination.toPath())) { "拒绝覆盖本地符号链接" }
+                    val relative = destination.relativeTo(localRoot).invariantSeparatorsPath
+                    val sharedHash = RuntimeManager.sha256(temporary)
+                    val localHash = if (destination.isFile) RuntimeManager.sha256(destination) else null
+                    when (WorkspacePolicy.decide(stats.index?.get(relative), localHash, sharedHash)) {
+                        ImportDecision.CONFLICT -> error("共享文件与本地均已修改：$relative。请在文件页核对两侧内容后再同步")
+                        ImportDecision.KEEP_LOCAL -> Unit
+                        ImportDecision.IMPORT -> {
+                            if (localHash != sharedHash) replaceLocalFile(localRoot, temporary, destination)
+                            stats.index?.set(relative, sharedHash)
+                        }
+                    }
                     require(stats.entries < MAX_ENTRIES) { "共享文件夹条目超过限制" }
                     stats.entries++
                     stats.progress("导入 ${child.name}")
@@ -227,6 +281,7 @@ class WorkspaceMirror(context: Context) {
             stats.ensureActive()
             require(stats.entries < MAX_ENTRIES) { "共享文件夹条目超过限制" }
             validateName(file.name)
+            if (file.name in setOf(".git", "node_modules")) return@forEach
             if (Files.isSymbolicLink(file.toPath())) {
                 stats.progress("跳过符号链接 ${file.name}")
             } else if (file.isDirectory) {
@@ -235,7 +290,7 @@ class WorkspaceMirror(context: Context) {
             } else if (file.isFile) {
                 val existing = findChild(tree, parentDocumentId, file.name)
                 require(existing == null || existing.mime != DocumentsContract.Document.MIME_TYPE_DIR) { "共享路径类型冲突：${file.name}" }
-                writeSafely(tree, parentDocumentId, file, existing, stats)
+                writeSafely(tree, parentDocumentId, file, existing, stats, file.relativeTo(localRoot).invariantSeparatorsPath)
                 require(stats.entries < MAX_ENTRIES) { "共享文件夹条目超过限制" }
                 stats.entries++
                 stats.progress("导出 ${file.name}")
@@ -270,13 +325,15 @@ class WorkspaceMirror(context: Context) {
         cursor.getString(0) ?: error("共享文件名为空")
     } ?: error("无法读取共享文件名")
 
-    private fun writeSafely(tree: Uri, parentId: String, source: File, existing: Entry?, stats: CopyStats) {
+    private fun writeSafely(tree: Uri, parentId: String, source: File, existing: Entry?, stats: CopyStats, relative: String? = null) {
+        fun record() { if (relative != null) stats.index?.set(relative, RuntimeManager.sha256(source)) }
         val parent = documentUri(tree, parentId)
         if (existing == null) {
             val created = DocumentsContract.createDocument(resolver, parent, "application/octet-stream", source.name)
                 ?: error("无法在共享文件夹创建文件：${source.name}")
             try {
                 writeContent(source, created, stats)
+                record()
             } catch (failure: Exception) {
                 runCatching { DocumentsContract.deleteDocument(resolver, created) }
                 throw failure
@@ -285,7 +342,24 @@ class WorkspaceMirror(context: Context) {
         }
 
         val current = documentUri(tree, existing.id)
-        if (sameContent(source, current, stats)) return
+        if (sameContent(source, current, stats)) { record(); return }
+        val baseline = relative?.let { stats.index?.get(it) }
+        if (baseline != null) {
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            resolver.openInputStream(current)?.use { input ->
+                val bytes = ByteArray(DEFAULT_BUFFER_SIZE)
+                while (true) {
+                    stats.ensureActive()
+                    val n = input.read(bytes)
+                    if (n < 0) break
+                    stats.inspected += n
+                    require(stats.inspected <= MAX_TOTAL_BYTES) { "共享文件比较超过限制" }
+                    digest.update(bytes, 0, n)
+                }
+            } ?: error("无法读取共享副本")
+            val remote = digest.digest().joinToString("") { "%02x".format(it) }
+            check(remote == baseline) { "共享副本已有修改：$relative。请先同步导入或在文件页核对两侧内容" }
+        }
         val flags = resolver.query(current, arrayOf(DocumentsContract.Document.COLUMN_FLAGS), null, null, null)
             ?.use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else 0L } ?: 0L
         require(flags and DocumentsContract.Document.FLAG_SUPPORTS_RENAME.toLong() != 0L) {
@@ -326,6 +400,7 @@ class WorkspaceMirror(context: Context) {
             val oldBackup = checkNotNull(backup)
             if (runCatching { DocumentsContract.deleteDocument(resolver, oldBackup) }.getOrDefault(false)) backup = null
             else stats.progress("旧版本备份仍保留：$backupName")
+            record()
         } finally {
             staged?.let { runCatching { DocumentsContract.deleteDocument(resolver, it) } }
         }
@@ -459,7 +534,7 @@ class WorkspaceMirror(context: Context) {
     }
 
     private data class Entry(val id: String, val name: String, val mime: String)
-    private class CopyStats(private val onProgress: (String) -> Unit, private val job: Job) {
+    private class CopyStats(private val onProgress: (String) -> Unit, private val job: Job, val index: WorkspaceIndex? = null) {
         var entries = 0
         var bytes = 0L
         var inspected = 0L
@@ -470,8 +545,8 @@ class WorkspaceMirror(context: Context) {
     companion object {
         internal const val MAX_PREVIEW_BYTES = 256 * 1024
 
-        internal fun decodeTextPreview(bytes: ByteArray): String {
-            require(bytes.size <= MAX_PREVIEW_BYTES) { "文件超过 256 KiB，请用外部应用打开" }
+        internal fun decodeTextPreview(bytes: ByteArray, limit: Int = MAX_PREVIEW_BYTES): String {
+            require(bytes.size <= limit) { "文件超过 ${limit / 1024} KiB，请用外部应用打开" }
             require(bytes.none { it == 0.toByte() }) { "此文件不是可预览的 UTF-8 文本，请用外部应用打开" }
             return try {
                 Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)

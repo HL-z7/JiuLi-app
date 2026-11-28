@@ -64,7 +64,7 @@ fun MessagesScreen(state: ProtocolUiState, controller: ProtocolController, onCon
             if (destination == null) EmptyPanel(Icons.AutoMirrored.Rounded.Message, "打开一段会话",
                 "在左侧选择群聊或私聊，消息会在这里显示。", modifier = modifier)
             else drafts.SaveableStateProvider("${state.historyProfileKey}:$destination") {
-                Conversation(state, destination, controller, { openId = null }, { clearSession = true }, modifier)
+                RichConversation(state, destination, controller, { openId = null }, { clearSession = true }, modifier)
             }
         }
         if (wide) Row(Modifier.fillMaxSize()) {
@@ -107,6 +107,10 @@ private fun SessionList(state: ProtocolUiState, controller: ProtocolController, 
     var visible by remember(state.historyProfileKey) { mutableStateOf(state.sessions) }
     var searching by remember { mutableStateOf(false) }
     var more by remember { mutableStateOf(false) }
+    var newSession by remember { mutableStateOf(false) }
+    var newQq by remember { mutableStateOf("") }
+    var newGroup by remember { mutableStateOf(false) }
+    var newError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val compact = isCompactHeight()
     LaunchedEffect(query, state.sessions, state.historyProfileKey) {
@@ -123,6 +127,8 @@ private fun SessionList(state: ProtocolUiState, controller: ProtocolController, 
             Box {
                 IconButton(onClick = { more = true }) { Icon(Icons.Rounded.MoreHoriz, "消息管理菜单") }
                 DropdownMenu(more, { more = false }) {
+                    DropdownMenuItem(text = { Text("新建会话") }, onClick = { more = false; newSession = true },
+                        enabled = state.historyProfileKey != null, leadingIcon = { Icon(Icons.Rounded.AddComment, null) })
                     DropdownMenuItem(text = { Text("刷新会话") }, onClick = { more = false; scope.launch { controller.refreshSessions() } },
                         leadingIcon = { Icon(Icons.Rounded.Refresh, null) })
                     DropdownMenuItem(text = { Text("清空全部本地记录") }, onClick = { more = false; onClearAll() },
@@ -192,6 +198,18 @@ private fun SessionList(state: ProtocolUiState, controller: ProtocolController, 
             }
         }
     }
+    if (newSession) AlertDialog(onDismissRequest = { newSession = false }, title = { Text("打开新会话") }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(newQq, { newQq = it }, label = { Text(if (newGroup) "群号" else "好友 QQ 号") }, singleLine = true)
+            Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(newGroup, { newGroup = it }); Text("群聊") }
+            Text("使用当前协议账号；能否发送由账号关系与协议权限决定。", style = MaterialTheme.typography.bodySmall)
+            newError?.let { ErrorNotice(it) }
+        }
+    }, confirmButton = { TextButton(onClick = { scope.launch {
+        try { val session = controller.openSession(newQq.trim(), newGroup); newSession = false; onOpen(session) }
+        catch (failure: Exception) { newError = failure.message }
+    } }, enabled = newQq.isNotBlank()) { Text("打开会话") } },
+        dismissButton = { TextButton(onClick = { newSession = false }) { Text("取消") } })
 }
 
 @Composable
@@ -202,112 +220,6 @@ private fun SessionAvatar(session: ChatSession, modifier: Modifier = Modifier) {
             if (session.isGroup) Icon(Icons.Rounded.Group, null, Modifier.size(23.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
             else Text(session.title.firstOrNull()?.toString() ?: "?", fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onTertiaryContainer)
-        }
-    }
-}
-
-@Composable
-private fun Conversation(state: ProtocolUiState, openId: String, controller: ProtocolController, onBack: () -> Unit,
-                         onClear: () -> Unit, modifier: Modifier) {
-    var draft by rememberSaveable { mutableStateOf("") }
-    var more by remember { mutableStateOf(false) }
-    val session = state.selected?.takeIf { it.id == openId }
-    val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-    val list = rememberLazyListState()
-    val motion = LocalMotionEnabled.current
-    var initialScroll by remember(openId) { mutableStateOf(true) }
-    val messages = if (session == null) emptyList() else state.messages
-    LaunchedEffect(messages.lastOrNull()?.id, messages.size, session?.id) {
-        if (messages.isNotEmpty()) {
-            val nearBottom = (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= list.layoutInfo.totalItemsCount - 3
-            if (initialScroll || nearBottom || messages.last().isOutgoing) {
-                if (initialScroll || !motion) list.scrollToItem(messages.lastIndex) else list.animateScrollToItem(messages.lastIndex)
-                initialScroll = false
-            }
-        }
-    }
-    Column(modifier) {
-        Surface(color = MaterialTheme.colorScheme.surface) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回会话列表") }
-                session?.let { SessionAvatar(it, Modifier.size(38.dp)) }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(session?.title ?: "正在打开会话…", style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(if (state.activeIndex >= 0) "${if (session?.isGroup == true) "群聊" else "私聊"} · ${state.status}" else "离线记录 · 只读",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Box {
-                    IconButton(onClick = { more = true }) { Icon(Icons.Rounded.MoreVert, "会话操作") }
-                    DropdownMenu(more, { more = false }) {
-                        DropdownMenuItem(text = { Text("复制会话编号") }, onClick = {
-                            more = false
-                            context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("会话编号", openId))
-                        })
-                        DropdownMenuItem(text = { Text("清空本机会话记录") }, onClick = { more = false; onClear() }, enabled = session != null)
-                    }
-                }
-            }
-        }
-        state.error?.let { ErrorNotice(it, Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) }
-        if (messages.isEmpty()) EmptyPanel(Icons.AutoMirrored.Rounded.Message, if (session == null) "正在读取会话" else "还没有消息",
-            if (session == null) "稍等片刻，或返回列表重试。" else "收到或发送的消息会显示在这里。",
-            modifier = Modifier.weight(1f))
-        else LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
-                Column(Modifier.animateItem(fadeInSpec = tween(motionDuration(160)),
-                    placementSpec = tween(motionDuration(260)), fadeOutSpec = tween(motionDuration(120)))) {
-                    if (index == 0 || formatTime(messages[index - 1].timestamp, "yyyy-MM-dd") != formatTime(message.timestamp, "yyyy-MM-dd")) {
-                        Text(formatTime(message.timestamp, "MM月dd日"), Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    MessageBubble(message, session?.isGroup == true)
-                }
-            }
-        }
-        Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 4.dp) {
-            Row(Modifier.fillMaxWidth().imePadding().padding(12.dp), verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                val enabled = state.activeIndex >= 0 && session != null
-                OutlinedTextField(draft, { draft = it }, Modifier.weight(1f), enabled = enabled, maxLines = 5,
-                    placeholder = { Text(if (enabled) "输入消息…" else "连接协议后可发送消息") },
-                    shape = RoundedCornerShape(20.dp), textStyle = MaterialTheme.typography.bodyMedium)
-                FilledIconButton(enabled = enabled && draft.isNotBlank() && !state.sending,
-                    onClick = {
-                        val text = draft.trim()
-                        scope.launch { if (controller.send(text) && draft.trim() == text) draft = "" }
-                    }, modifier = Modifier.size(52.dp), shape = RoundedCornerShape(18.dp)) {
-                    if (state.sending) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                    else Icon(Icons.AutoMirrored.Rounded.Send, "发送消息", Modifier.size(22.dp))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun MessageBubble(message: MessageEnvelope, group: Boolean) {
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val bubbleWidth = maxWidth * .88f
-        Column(Modifier.fillMaxWidth(), horizontalAlignment = if (message.isOutgoing) Alignment.End else Alignment.Start,
-            verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            if (group && !message.isOutgoing) Text(message.senderName.ifBlank { message.senderId },
-                Modifier.padding(start = 4.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Surface(modifier = Modifier.widthIn(max = bubbleWidth),
-                color = if (message.isOutgoing) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp,
-                    bottomEnd = if (message.isOutgoing) 5.dp else 18.dp, bottomStart = if (message.isOutgoing) 18.dp else 5.dp)) {
-                SelectionContainer {
-                    Text(message.text.ifBlank { "（非文本消息）" }, Modifier.padding(horizontal = 15.dp, vertical = 12.dp),
-                        style = MaterialTheme.typography.bodyMedium)
-                }
-            }
-            Text(formatTime(message.timestamp), Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

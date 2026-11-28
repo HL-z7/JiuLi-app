@@ -1,0 +1,291 @@
+package com.hlz7.jiuli.ui
+
+import android.content.Intent
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.FileProvider
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import com.hlz7.jiuli.protocol.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+@Composable
+internal fun RichMessageContent(message: MessageEnvelope, config: ProtocolConfig?, controller: ProtocolController,
+                                online: Boolean, depth: Int = 0) {
+    val parts = remember(message.rawJson, message.text) { MessageContent.parts(message) }
+    var inspected by remember { mutableStateOf<String?>(null) }
+    var forward by remember { mutableStateOf<MessagePart?>(null) }
+    var localForward by remember { mutableStateOf<JSONArray?>(null) }
+    val raw = remember(message.rawJson) { runCatching { JSONObject(message.rawJson) }.getOrNull() }
+    if (raw?.optBoolean("recalled") == true) {
+        Text("[消息已撤回]", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        return
+    }
+    if (parts.isEmpty()) Text(message.text.ifBlank { "（空消息）" })
+    if (parts.isNotEmpty() && parts.all { it.type == "node" }) {
+        MessageTile(Icons.Rounded.Forum, "聊天记录 · ${parts.size} 条", "点击查看合并转发") {
+            localForward = JSONArray().apply { parts.forEach { put(it.data) } }
+        }
+    } else parts.forEach { part ->
+        when (part.type) {
+            "text" -> Text(part.value("text"), style = MaterialTheme.typography.bodyMedium)
+            "image", "flash", "bface" -> if (config != null) MessageImage(part, config, online, controller) else Text("[图片 · 无连接配置]")
+            "face" -> Text(faceEmoji(part.value("id")), style = MaterialTheme.typography.headlineMedium)
+            "at" -> Text("@${part.value("_app_name").ifBlank { part.value("qq").let { if (it == "all") "全体成员" else it } }}",
+                color = MaterialTheme.colorScheme.primary)
+            "reply" -> Surface(color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.75f), shape = RoundedCornerShape(8.dp)) {
+                Text("引用消息 #${part.value("id")}", Modifier.padding(8.dp), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            "forward", "node", "long_msg" -> MessageTile(Icons.Rounded.Forum, "合并转发", part.value("fileName").ifBlank { "点击查看聊天记录" }) {
+                val embedded = part.data.optJSONArray("data")
+                if (embedded != null) localForward = embedded else forward = part
+            }
+            "record", "voice", "video", "file" -> AttachmentTile(part, message, config, controller, online)
+            "poke" -> Text("戳一戳 ${part.value("qq").ifBlank { part.value("id") }}", style = MaterialTheme.typography.bodySmall)
+            "json", "xml", "markdown", "ark", "button", "share", "contact", "location", "music" ->
+                MessageTile(Icons.Rounded.Article, when (part.type) {
+                    "json", "ark" -> "消息卡片"; "markdown" -> "富文本消息"; "button" -> "交互按钮"
+                    "share" -> "链接分享"; "contact" -> "联系人名片"; "location" -> "位置"; "music" -> "音乐分享"; else -> "XML 卡片"
+                }, part.value("title").ifBlank { part.value("text").take(100).ifBlank { "点击查看内容与原始消息段" } }) {
+                    inspected = part.data.toString(2)
+                }
+            else -> Text("[${part.type}] 点击查看原始段", Modifier.clickable { inspected = part.data.toString(2) },
+                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+    inspected?.let { content ->
+        Dialog(onDismissRequest = { inspected = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Surface(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing), color = MaterialTheme.colorScheme.surface) {
+                Column(Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("消息内容", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                        IconButton(onClick = { inspected = null }) { Icon(Icons.Rounded.Close, "关闭消息内容") }
+                    }
+                    LazyColumn { item { SelectionContainer { Text(content, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall) } } }
+                }
+            }
+        }
+    }
+    if (depth < 3 && (forward != null || localForward != null)) ForwardViewer(forward, localForward, config, controller, online, depth + 1) {
+        forward = null; localForward = null
+    }
+}
+
+@Composable
+private fun MessageTile(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, description: String, onClick: () -> Unit) {
+    Surface(onClick = onClick, color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.8f), shape = RoundedCornerShape(14.dp)) {
+        Row(Modifier.widthIn(min = 160.dp, max = 260.dp).padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                Text(description, style = MaterialTheme.typography.bodySmall, maxLines = 3, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun MessageImage(part: MessagePart, config: ProtocolConfig, online: Boolean, controller: ProtocolController) {
+    val context = LocalContext.current
+    val media = remember { ChatMedia.get(context) }
+    var file by remember { mutableStateOf<File?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var attempt by remember { mutableIntStateOf(0) }
+    var viewer by remember { mutableStateOf(false) }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(part.data.toString(), config.baseUrl, config.selfId, attempt, online) {
+        try {
+            error = null
+            file = try { media.load(part, config, cacheOnly = !online) }
+            catch (failure: Exception) {
+                if (failure is CancellationException || !online || config.kind == ProtocolKind.ICQQ_WEB ||
+                    part.value("file").isBlank() || part.value("_app_local").isNotBlank()) throw failure
+                val response = controller.action("image", params = JSONObject().put("file", part.value("file")),
+                    expectedProfile = MessageIdentity.profileKey(config)).getOrThrow()
+                val url = response.optString("url")
+                check(url.isNotBlank()) { "协议端仅返回本机路径，没有可远程读取的图片 URL" }
+                media.load(MessagePart(part.type, JSONObject(part.data.toString()).put("url", url)), config)
+            }
+        }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) { error = failure.message ?: "图片读取失败" }
+    }
+    if (file != null) {
+        AsyncImage(model = ImageRequest.Builder(context).data(file).size(900, 900).crossfade(true).build(), imageLoader = media.imageLoader,
+            contentDescription = "消息图片，点击放大或保存表情", contentScale = ContentScale.Fit,
+            modifier = Modifier.widthIn(min = 100.dp, max = 230.dp).heightIn(min = 80.dp, max = 260.dp).clickable {
+                keyboard?.hide(); viewer = true
+            })
+    } else if (error != null) MessageTile(Icons.Rounded.BrokenImage, "图片暂不可用", error!!) { attempt++ }
+    else Box(Modifier.size(160.dp, 100.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp) }
+    if (viewer && file != null) PhotoViewer(file!!, media) { viewer = false }
+}
+
+@Composable
+internal fun PhotoViewer(file: File, media: ChatMedia, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    var message by remember { mutableStateOf<String?>(null) }
+    val transform = rememberTransformableState { zoom, pan, _ ->
+        scale = (scale * zoom).coerceIn(1f, 6f)
+        offset = if (scale == 1f) androidx.compose.ui.geometry.Offset.Zero else offset + pan
+    }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Surface(Modifier.fillMaxSize(), color = Color.Black) {
+            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, "关闭图片", tint = Color.White) }
+                    Text(message ?: "双指缩放 · 拖动查看", Modifier.weight(1f), color = Color.White, style = MaterialTheme.typography.bodySmall)
+                    IconButton(onClick = { scale = 1f; offset = androidx.compose.ui.geometry.Offset.Zero }) {
+                        Icon(Icons.Rounded.CenterFocusStrong, "还原图片大小", tint = Color.White)
+                    }
+                }
+                AsyncImage(model = ImageRequest.Builder(context).data(file).size(2048, 2048).build(), imageLoader = media.imageLoader,
+                    contentDescription = "完整消息图片", contentScale = ContentScale.Fit,
+                    modifier = Modifier.weight(1f).fillMaxWidth().transformable(transform).graphicsLayer {
+                        scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y
+                    })
+                Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    FilledTonalButton(onClick = { scope.launch {
+                        try { media.saveFileAsSticker(file); message = "已保存到本地表情库" } catch (failure: Exception) { message = failure.message }
+                    } }, modifier = Modifier.weight(1f)) { Icon(Icons.Rounded.AddReaction, null); Spacer(Modifier.width(7.dp)); Text("保存表情") }
+                    OutlinedButton(onClick = { scope.launch {
+                        try {
+                            val export = media.exportFile(file)
+                            val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", export)
+                            context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("image/*").putExtra(Intent.EXTRA_STREAM, uri)
+                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "导出或保存图片"))
+                        } catch (failure: Exception) { message = failure.message }
+                    } }, modifier = Modifier.weight(1f)) { Text("导出图片", color = Color.White) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AttachmentTile(part: MessagePart, envelope: MessageEnvelope, config: ProtocolConfig?, controller: ProtocolController, online: Boolean) {
+    val context = LocalContext.current
+    val media = remember { ChatMedia.get(context) }
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val type = when (part.type) { "record", "voice" -> "语音"; "video" -> "视频"; else -> "文件" }
+    MessageTile(if (part.type in setOf("record", "voice")) Icons.Rounded.Mic else if (part.type == "video") Icons.Rounded.PlayCircle else Icons.Rounded.AttachFile,
+        if (busy) "正在读取$type…" else type, error ?: part.value("name").ifBlank { "点击使用外部应用打开" }) {
+        if (busy || config == null) return@MessageTile
+        scope.launch {
+            busy = true
+            try {
+                val file = try { media.load(part, config, image = false, cacheOnly = !online) }
+                catch (failure: Exception) {
+                    if (failure is CancellationException || !online) throw failure
+                    val target = ChatSession(envelope.sessionId, "", envelope.sessionId.startsWith("group:"))
+                    val action = if (config.kind == ProtocolKind.ICQQ_WEB) when (part.type) {
+                        "record", "voice" -> "record"; "video" -> "video"; else -> "file"
+                    } else if (part.type in setOf("record", "voice")) "record" else if (target.isGroup && part.type == "file") "groupFile" else throw failure
+                    val parameters = JSONObject(part.data.toString()).put("file_id", part.value("file_id").ifBlank { part.value("id") })
+                    if (part.value("protoFile").isNotBlank()) parameters.put("file", part.value("protoFile"))
+                    val raw = runCatching { JSONObject(envelope.rawJson) }.getOrNull()
+                    if (!parameters.has("seq")) raw?.optString("seq")?.takeIf(String::isNotBlank)?.let { parameters.put("seq", it) }
+                    val resolved = controller.action(action, target, parameters, MessageIdentity.profileKey(config)).getOrThrow()
+                    val address = resolved.optString("url").ifBlank { resolved.optString("file") }
+                    check(address.isNotBlank()) { "协议端未返回媒体下载地址" }
+                    media.load(MessagePart(part.type, JSONObject(part.data.toString()).put("url", address)), config, image = false)
+                }
+                val export = media.exportFile(file)
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", export)
+                val mime = when (type) { "语音" -> "audio/*"; "视频" -> "video/*"; else -> "application/octet-stream" }
+                context.startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "打开$type"))
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { error = failure.message ?: "$type 读取失败" }
+            finally { busy = false }
+        }
+    }
+}
+
+@Composable
+private fun ForwardViewer(part: MessagePart?, cached: JSONArray?, config: ProtocolConfig?, controller: ProtocolController,
+                          online: Boolean, depth: Int, onDismiss: () -> Unit) {
+    var items by remember { mutableStateOf(cached) }
+    var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(part?.data?.toString()) {
+        if (cached != null || part == null) return@LaunchedEffect
+        try {
+            check(online) { "请连接协议端后读取合并转发详情" }
+            val result = controller.action("forward", params = JSONObject().put("id", part.value("id").ifBlank { part.value("resid") }),
+                expectedProfile = config?.let(MessageIdentity::profileKey)).getOrThrow()
+            items = MessageContent.wire(result.optJSONArray("messages") ?: result.optJSONArray("items") ?: JSONArray())
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) { error = failure.message ?: "读取转发失败" }
+    }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+                Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("合并转发 · ${items?.length() ?: 0} 条", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, "关闭合并转发") }
+                }
+                error?.let { ErrorNotice(it, Modifier.padding(16.dp)) }
+                if (items == null && error == null) CircularProgressIndicator(Modifier.padding(24.dp))
+                val messages = remember(items?.toString()) {
+                    val array = items ?: JSONArray()
+                    (0 until minOf(array.length(), 200)).map { index ->
+                        val item = array.optJSONObject(index) ?: JSONObject()
+                        val row = item.optJSONObject("_app_preview") ?: item
+                        val sender = row.optJSONObject("sender") ?: JSONObject()
+                        val content = row.optJSONArray("content") ?: row.optJSONArray("message") ?: JSONArray()
+                        MessageEnvelope("forward:$index", "private:0", row.optString("user_id"),
+                            row.optString("nickname").ifBlank { sender.optString("nickname") }.ifBlank { row.optString("name", "消息节点") },
+                            row.optString("text").ifBlank { MessageContent.summary(content) }.ifBlank { "节点 #${row.optString("id")}，协议端未返回展开内容" },
+                            false, row.optLong("time").let { if (it in 1..9_999_999_999L) it * 1000 else it },
+                            JSONObject().put("message", content).toString())
+                    }
+                }
+                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    itemsIndexed(messages) { _, message ->
+                        Panel {
+                            Text(message.senderName, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                            RichMessageContent(message, config, controller, online, depth)
+                            Text(formatTime(message.timestamp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal fun faceEmoji(id: String): String = mapOf("0" to "😮", "1" to "😒", "2" to "😍", "14" to "😊",
+    "21" to "😁", "66" to "❤️", "76" to "👍", "124" to "👌", "178" to "😂", "277" to "🤦", "307" to "🐶")[id] ?: "[QQ 表情 #$id]"

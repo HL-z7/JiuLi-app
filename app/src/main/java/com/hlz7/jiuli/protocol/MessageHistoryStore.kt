@@ -164,6 +164,25 @@ class MessageHistoryStore(context: Context, databaseName: String = "message_hist
         transaction(db) { db.delete("messages", null, null); db.delete("sessions", null, null) }
     }
 
+    override fun redact(profile: String, sessionId: String, messageId: String) = synchronized(lock) {
+        validateProfile(profile)
+        require(sessionId.matches(SESSION_ID))
+        val sessionKey = MessageIdentity.sessionKey(sessionId)
+        val key = MessageIdentity.messageKey(MessageEnvelope(messageId, sessionId, "", "", "", false, 0))
+        val database = helper.writableDatabase
+        val args = arrayOf(profile, sessionKey, key)
+        database.query("messages", arrayOf("payload"), "profile_key=? AND session_key=? AND message_key=?", args, null, null, null).use { row ->
+            if (row.moveToFirst()) {
+                val old = messageEnvelopeFromJson(JSONObject(MessageCipher.decrypt(profile, sessionKey, key, row.getString(0))))
+                val message = old.copy(text = "[消息已撤回]", rawJson = """{"recalled":true}""")
+                database.update("messages", ContentValues().apply {
+                    put("payload", MessageCipher.encrypt(profile, sessionKey, key, message.toJson().toString()))
+                }, "profile_key=? AND session_key=? AND message_key=?", args)
+            }
+        }
+        Unit
+    }
+
     override fun close() = synchronized(lock) { helper.close() }
 
     private fun readSession(db: SQLiteDatabase, profile: String, sessionKey: String): ChatSession? =

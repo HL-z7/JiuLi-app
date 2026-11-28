@@ -33,11 +33,15 @@ import androidx.compose.ui.window.DialogProperties
 import com.hlz7.jiuli.runtime.RuntimeManager
 import com.hlz7.jiuli.runtime.RuntimeState
 import com.hlz7.jiuli.runtime.WorkspaceFile
+import com.hlz7.jiuli.runtime.RuntimeFiles
 import kotlinx.coroutines.CancellationException
 
 @Composable
 fun FilesScreen(state: RuntimeState, runtime: RuntimeManager, actions: WorkspaceActions) {
     val compact = isCompactHeight()
+    val context = LocalContext.current
+    val repository = remember { RuntimeFiles(context) }
+    var shared by rememberSaveable { mutableStateOf(state.workspaceName != null) }
     var path by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
     var loadedPath by remember { mutableStateOf<List<String>>(emptyList()) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -50,14 +54,15 @@ fun FilesScreen(state: RuntimeState, runtime: RuntimeManager, actions: Workspace
     LaunchedEffect(state.workspacePath) {
         if (selectedWorkspace != state.workspacePath) {
             path = emptyList(); query = ""; selectedWorkspace = state.workspacePath
+            shared = state.workspaceName != null
         }
     }
-    LaunchedEffect(path.toList(), state.workspacePath, state.workspaceLastSyncAt, refresh) {
-        if (state.workspaceName == null) { files = emptyList(); return@LaunchedEffect }
+    LaunchedEffect(path.toList(), shared, state.workspacePath, state.workspaceLastSyncAt, state.installed, refresh) {
+        if (shared && state.workspaceName == null) { files = emptyList(); return@LaunchedEffect }
         loading = true
         error = null
         try {
-            val loaded = runtime.workspaceFiles(path.toList())
+            val loaded = repository.list(path.toList(), shared)
             loadedPath = path.toList()
             files = loaded
         }
@@ -71,10 +76,14 @@ fun FilesScreen(state: RuntimeState, runtime: RuntimeManager, actions: Workspace
     }
     BackHandler(path.isNotEmpty() && preview == null) { path = path.dropLast(1); query = "" }
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 14.dp)) {
-        PageIntro("框架文件", "配置、数据与插件，放在自己的文件夹。") {
-            IconButton(onClick = { refresh++ }, enabled = state.workspaceName != null && !loading) { Icon(Icons.Rounded.Refresh, "刷新文件列表") }
+        PageIntro("框架文件", "运行目录与共享副本 · 全屏代码编辑。") {
+            IconButton(onClick = { refresh++ }, enabled = !loading) { Icon(Icons.Rounded.Refresh, "刷新文件列表") }
         }
-        if (state.workspaceName == null) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(!shared, { shared = false; path = emptyList(); query = "" }, label = { Text("运行目录") })
+            FilterChip(shared, { shared = true; path = emptyList(); query = "" }, label = { Text("共享目录") })
+        }
+        if (shared && state.workspaceName == null) {
             EmptyPanel(Icons.Rounded.FolderOpen, "给 JiuLi 一个自己的文件夹",
                 "通过系统选择器授权一个目录。安装和同步后的文件，也能在质感文件等应用中直接查看。",
                 action = {
@@ -87,34 +96,37 @@ fun FilesScreen(state: RuntimeState, runtime: RuntimeManager, actions: Workspace
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                     Icon(Icons.Rounded.FolderShared, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(state.workspacePath.orEmpty(), style = MaterialTheme.typography.bodySmall,
+                        Text(if (shared) state.workspacePath.orEmpty() else "应用内部 · /root/jiuli", style = MaterialTheme.typography.bodySmall,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(if (state.running) "上次同步的副本" else state.workspaceStatus,
+                        Text(if (!shared) "直接查看本机框架文件" else if (state.running) "上次同步的副本" else state.workspaceStatus,
                             style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    IconButton(onClick = actions.sync, enabled = state.installed && !state.running && !state.busy) {
+                    IconButton(onClick = actions.sync, enabled = state.workspaceName != null && state.installed && !state.running && !state.busy) {
                         Icon(Icons.Rounded.Sync, "同步文件", Modifier.size(20.dp))
                     }
-                    IconButton(onClick = actions.open) {
-                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, "在外部文件管理器打开", Modifier.size(20.dp))
+                    IconButton(onClick = if (shared) actions.open else actions.choose) {
+                        Icon(if (shared) Icons.AutoMirrored.Rounded.OpenInNew else Icons.Rounded.FolderShared,
+                            if (shared) "在外部文件管理器打开" else "选择共享文件夹", Modifier.size(20.dp))
                     }
                 } else {
                     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Icon(Icons.Rounded.FolderShared, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
-                            Text(state.workspacePath.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                            Text(if (shared) state.workspacePath.orEmpty() else "应用内部 · /root/jiuli", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            IconButton(onClick = actions.open, modifier = Modifier.size(32.dp)) {
-                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, "在外部文件管理器打开", Modifier.size(18.dp))
+                            IconButton(onClick = if (shared) actions.open else actions.choose, modifier = Modifier.size(32.dp)) {
+                                Icon(if (shared) Icons.AutoMirrored.Rounded.OpenInNew else Icons.Rounded.FolderShared,
+                                    if (shared) "在外部文件管理器打开" else "选择共享文件夹", Modifier.size(18.dp))
                             }
                         }
-                        Text(if (state.running) "服务运行中 · 这里显示上次同步的副本" else state.workspaceStatus,
+                        Text(if (!shared) "文本文件使用全屏编辑器；停止框架后可保存。"
+                            else if (state.running) "服务运行中 · 这里显示上次同步的副本" else state.workspaceStatus,
                             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(onClick = actions.sync, enabled = state.installed && !state.running && !state.busy) {
+                            TextButton(onClick = actions.sync, enabled = state.workspaceName != null && state.installed && !state.running && !state.busy) {
                                 Icon(Icons.Rounded.Sync, null, Modifier.size(17.dp)); Spacer(Modifier.width(6.dp)); Text("同步文件")
                             }
-                            TextButton(onClick = actions.choose, enabled = !state.running && !state.busy) { Text("更换目录") }
+                            TextButton(onClick = actions.choose, enabled = !state.running && !state.busy) { Text(if (shared) "更换目录" else "共享设置") }
                         }
                     }
                 }
@@ -168,6 +180,8 @@ fun FilesScreen(state: RuntimeState, runtime: RuntimeManager, actions: Workspace
                         items(filtered, key = { it.uri.toString() }) { file ->
                             Surface(onClick = {
                                 if (file.isDirectory) { path = directoryPath + file.name; query = "" }
+                                else if (isTextFile(file.name)) context.startActivity(Intent(context, EditorActivity::class.java)
+                                    .putStringArrayListExtra("path", ArrayList(directoryPath + file.name)).putExtra("shared", shared))
                                 else preview = file
                             }, enabled = !loading, color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(16.dp),
                                 modifier = Modifier.animateItem(fadeInSpec = tween(motionDuration(160)),
@@ -198,22 +212,22 @@ fun FilesScreen(state: RuntimeState, runtime: RuntimeManager, actions: Workspace
         }
     }
     preview?.let { file ->
-        FilePreview(file, path + file.name, runtime, onDismiss = { preview = null })
+        FilePreview(file, path + file.name, repository, shared, onDismiss = { preview = null })
     }
 }
 
 @Composable
-private fun FilePreview(file: WorkspaceFile, path: List<String>, runtime: RuntimeManager, onDismiss: () -> Unit) {
+private fun FilePreview(file: WorkspaceFile, path: List<String>, repository: RuntimeFiles, shared: Boolean, onDismiss: () -> Unit) {
     var text by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     LaunchedEffect(path) {
-        try { text = runtime.workspacePreview(path) }
+        try { text = repository.read(path, shared).text }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { error = failure.message ?: "无法预览文件" }
     }
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.widthIn(max = 880.dp).fillMaxWidth(.94f).fillMaxHeight(.88f), shape = RoundedCornerShape(24.dp),
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Surface(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
             color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -238,7 +252,8 @@ private fun FilePreview(file: WorkspaceFile, path: List<String>, runtime: Runtim
                     }, enabled = text != null) { Text("复制文本") }
                     FilledTonalButton(onClick = {
                         runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(file.uri, if (text != null) "text/plain" else file.mime)
+                            val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.name.substringAfterLast('.', "").lowercase())
+                            context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(file.uri, if (text != null) "text/plain" else mime ?: file.mime)
                                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
                         }.onFailure { error = "未找到能打开此文件的应用" }
                     }) { Text("外部打开") }
@@ -248,3 +263,7 @@ private fun FilePreview(file: WorkspaceFile, path: List<String>, runtime: Runtim
         }
     }
 }
+
+private fun isTextFile(name: String): Boolean = name.startsWith('.') || name.substringAfterLast('.', "").lowercase() in
+    setOf("txt", "log", "md", "markdown", "json", "jsonc", "yaml", "yml", "js", "mjs", "cjs", "jsx", "ts", "tsx",
+        "vue", "html", "htm", "css", "scss", "less", "py", "sql", "xml", "ini", "conf", "env", "properties", "toml", "sh", "bat")

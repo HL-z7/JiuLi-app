@@ -15,6 +15,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 
 class RuntimeService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -22,6 +24,7 @@ class RuntimeService : Service() {
     @Volatile private var operating = false
     @Volatile private var generation = 0
     private val channel = "jiuli-runtime"
+    private var keepJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -32,6 +35,10 @@ class RuntimeService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
+            ACTION_KEEP -> {
+                startForeground(NOTIFICATION_ID, notification("JiuLi 运行环境与交互会话"))
+                monitorWork()
+            }
             ACTION_STOP -> {
                 val owned = ++generation
                 scope.launch { manager.stop(); finishOperation(owned) }
@@ -43,6 +50,7 @@ class RuntimeService : Service() {
                 operating = true
                 val owned = ++generation
                 startForeground(NOTIFICATION_ID, notification(if (intent.action == ACTION_INSTALL) "正在安装运行环境" else "JiuLi 进程运行中"))
+                monitorWork()
                 scope.launch {
                     try {
                         if (restart) manager.stop()
@@ -58,11 +66,23 @@ class RuntimeService : Service() {
     private fun finishOperation(owned: Int) {
         if (owned != generation) return
         operating = false
-        if (!manager.state.value.running && !manager.state.value.busy) {
+        if (!hasWork()) {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
     }
+    private fun monitorWork() {
+        if (keepJob?.isActive == true) return
+        keepJob = scope.launch {
+            delay(1000)
+            while (hasWork()) delay(1000)
+            if (!hasWork()) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
+        }
+    }
+
+    private fun hasWork(): Boolean = operating || manager.state.value.running || manager.state.value.busy ||
+        ProtocolRuntime.get(this).state.value.let { it.running || it.busy } || InteractiveTerminal.get(this).state.value.running ||
+        AppUpdates.get(this).state.value.busy
 
     private fun notification(message: String): Notification {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -72,7 +92,14 @@ class RuntimeService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
-    override fun onDestroy() { manager.cancelInstall(); scope.cancel(); super.onDestroy() }
+    override fun onDestroy() {
+        manager.cancelInstall()
+        ProtocolRuntime.get(this).cancelInstall()
+        ProtocolRuntime.get(this).stop()
+        InteractiveTerminal.get(this).stop()
+        AppUpdates.get(this).cancel()
+        scope.cancel(); super.onDestroy()
+    }
 
     companion object {
         private const val NOTIFICATION_ID = 7001
@@ -81,10 +108,11 @@ class RuntimeService : Service() {
         const val ACTION_RESTART = "com.hlz7.jiuli.runtime.RESTART"
         const val ACTION_STOP = "com.hlz7.jiuli.runtime.STOP"
         const val ACTION_CANCEL = "com.hlz7.jiuli.runtime.CANCEL"
+        const val ACTION_KEEP = "com.hlz7.jiuli.runtime.KEEP"
 
         fun request(context: Context, action: String) {
             val intent = Intent(context, RuntimeService::class.java).setAction(action)
-            if (action in setOf(ACTION_START, ACTION_INSTALL, ACTION_RESTART)) context.startForegroundService(intent)
+            if (action in setOf(ACTION_START, ACTION_INSTALL, ACTION_RESTART, ACTION_KEEP)) context.startForegroundService(intent)
             else context.startService(intent)
         }
     }

@@ -11,3 +11,4 @@
 *.iml
 .DS_Store
 Thumbs.db
+/studio/node_modules/

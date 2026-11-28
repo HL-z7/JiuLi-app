@@ -30,6 +30,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.hlz7.jiuli.runtime.RuntimeManager
 import com.hlz7.jiuli.runtime.RuntimeState
 import kotlinx.coroutines.launch
@@ -49,13 +51,18 @@ fun EnvironmentScreen(state: RuntimeState, runtime: RuntimeManager, onInstall: (
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var terminal by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val overview = rememberLazyListState()
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            PageIntro("运行环境", "安装进度看得见，运行日志随时查。")
+            PageIntro("运行环境", "安装、进程日志与交互终端。") {
+                IconButton(onClick = { tab = 0; scope.launch { overview.animateScrollToItem(2) } }) {
+                    Icon(Icons.Rounded.InstallMobile, "NC 与 OneBot 安装")
+                }
+            }
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                listOf("概览" to Icons.Rounded.Dns, "终端日志" to Icons.Rounded.Terminal).forEachIndexed { index, (title, icon) ->
+                listOf("概览" to Icons.Rounded.Dns, "日志" to Icons.AutoMirrored.Rounded.Notes, "终端" to Icons.Rounded.Terminal).forEachIndexed { index, (title, icon) ->
                     SegmentedButton(selected = tab == index, onClick = { tab = index },
-                        shape = SegmentedButtonDefaults.itemShape(index, 2), icon = { Icon(icon, null, Modifier.size(18.dp)) }) { Text(title) }
+                        shape = SegmentedButtonDefaults.itemShape(index, 3), icon = { Icon(icon, null, Modifier.size(18.dp)) }) { Text(title) }
                 }
             }
             Spacer(Modifier.height(0.dp))
@@ -64,7 +71,7 @@ fun EnvironmentScreen(state: RuntimeState, runtime: RuntimeManager, onInstall: (
         AnimatedContent(tab, modifier = Modifier.weight(1f), transitionSpec = {
             (fadeIn(tween(duration)) + slideInVertically(tween(duration)) { it / 30 }) togetherWith fadeOut(tween(duration / 2))
         }, label = "environment-tab") { selected ->
-            if (selected == 0) LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp, 0.dp, 20.dp, 24.dp),
+            if (selected == 0) LazyColumn(Modifier.fillMaxSize(), state = overview, contentPadding = PaddingValues(20.dp, 0.dp, 20.dp, 24.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 item {
                     Panel {
@@ -108,6 +115,7 @@ fun EnvironmentScreen(state: RuntimeState, runtime: RuntimeManager, onInstall: (
                     }
                 }
                 state.error?.let { item { ErrorNotice(it) } }
+                item { ProtocolInstallerPanel() }
                 item {
                     Panel {
                         SectionHeading("安装步骤", if (state.installed) "六个步骤已完成" else "按顺序准备，每一步都有日志",
@@ -137,7 +145,8 @@ fun EnvironmentScreen(state: RuntimeState, runtime: RuntimeManager, onInstall: (
                     }
                 }
                 item { WorkspaceCard(state, workspace, compact = true) }
-            } else LogConsole(state.logs, runtime::clearLogs, state.installed && !state.busy, { terminal = true })
+            } else if (selected == 1) LogConsole(state.logs, runtime::clearLogs, state.running, runtime::writeProcessInput)
+            else TerminalScreen()
         }
     }
     if (terminal) TerminalDialog(onDismiss = { terminal = false }, onExecute = { command ->
@@ -190,10 +199,14 @@ fun InstallSheet(state: RuntimeState, onChooseFolder: () -> Unit, onDismiss: () 
 }
 
 @Composable
-private fun LogConsole(logs: List<String>, onClear: () -> Unit, commandEnabled: Boolean, onCommand: () -> Unit) {
+private fun LogConsole(logs: List<String>, onClear: () -> Unit, processRunning: Boolean,
+                       onInput: suspend (String) -> Unit, allowFullscreen: Boolean = true) {
     var query by rememberSaveable { mutableStateOf("") }
     var follow by rememberSaveable { mutableStateOf(true) }
     var shareError by remember { mutableStateOf<String?>(null) }
+    var fullscreen by remember { mutableStateOf(false) }
+    var input by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val list = rememberLazyListState()
     val filtered = remember(logs, query) { logs.filter { it.contains(query, ignoreCase = true) } }
@@ -210,6 +223,7 @@ private fun LogConsole(logs: List<String>, onClear: () -> Unit, commandEnabled: 
             FilterChip(follow, { follow = !follow }, label = { Text("自动跟随") },
                 leadingIcon = { Icon(if (follow) Icons.Rounded.VerticalAlignBottom else Icons.Rounded.Pause, null, Modifier.size(16.dp)) })
             Spacer(Modifier.weight(1f))
+            if (allowFullscreen) IconButton(onClick = { fullscreen = true }) { Icon(Icons.Rounded.Fullscreen, "全屏查看日志") }
             IconButton(onClick = {
                 context.getSystemService(ClipboardManager::class.java).setPrimaryClip(
                     ClipData.newPlainText("JiuLi 日志", filtered.joinToString("\n").takeLast(120_000)))
@@ -251,10 +265,30 @@ private fun LogConsole(logs: List<String>, onClear: () -> Unit, commandEnabled: 
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("最近 600 行 · 长按可选字", style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-            TextButton(onClick = onCommand, enabled = commandEnabled) { Text("执行命令") }
+        Row(Modifier.fillMaxWidth().imePadding().padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(input, { input = it }, Modifier.weight(1f), enabled = processRunning, maxLines = 3,
+                placeholder = { Text(if (processRunning) "发送至当前框架进程 stdin" else "框架运行后可输入") },
+                textStyle = MaterialTheme.typography.bodySmall)
+            FilledIconButton(onClick = {
+                val value = input
+                scope.launch {
+                    try { onInput(value); input = "" }
+                    catch (failure: Exception) { shareError = failure.message ?: "进程输入失败" }
+                }
+            }, enabled = processRunning && input.isNotEmpty()) { Icon(Icons.Rounded.KeyboardReturn, "发送到框架进程") }
+        }
+    }
+    if (fullscreen) Dialog(onDismissRequest = { fullscreen = false },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("框架实时日志", Modifier.weight(1f).padding(16.dp), style = MaterialTheme.typography.titleMedium)
+                    IconButton(onClick = { fullscreen = false }) { Icon(Icons.Rounded.FullscreenExit, "退出全屏日志") }
+                }
+                LogConsole(logs, onClear, processRunning, onInput, allowFullscreen = false)
+            }
         }
     }
 }

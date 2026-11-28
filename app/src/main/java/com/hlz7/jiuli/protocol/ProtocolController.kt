@@ -163,14 +163,23 @@ class ProtocolController internal constructor(
     private fun accept(profile: String, messages: List<MessageEnvelope>) {
         if (messages.isEmpty()) return
         var error: String? = null
-        try { historyStore.append(profile, messages) } catch (failure: Exception) {
+        val recalled = messages.mapNotNull { message ->
+            runCatching { org.json.JSONObject(message.rawJson).optString("_app_recall") }.getOrNull()
+                ?.takeIf(String::isNotBlank)?.let { message.sessionId to it }
+        }.toSet()
+        try {
+            recalled.forEach { (session, id) -> historyStore.redact(profile, session, id) }
+            historyStore.append(profile, messages)
+        } catch (failure: Exception) {
             if (failure is CancellationException) throw failure
             error = failure.message ?: "加密保存消息失败"
         }
         val snapshot = mutable.value
         mutable.value = snapshot.copy(
             sessions = mergeSessions(snapshot.sessions, messages.map(::sessionOf)),
-            messages = mergeMessages(snapshot.messages, messages.filter { it.sessionId == snapshot.selected?.id }),
+            messages = mergeMessages(snapshot.messages.map {
+                if ((it.sessionId to it.id) in recalled) it.copy(text = "[消息已撤回]", rawJson = """{"recalled":true}""") else it
+            }, messages.filter { it.sessionId == snapshot.selected?.id }),
             error = error ?: snapshot.error,
         )
     }
@@ -296,22 +305,29 @@ class ProtocolController internal constructor(
         }
     }
 
-    suspend fun send(text: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun send(text: String): Boolean {
+        if (text.isBlank()) return false
+        return sendSegments(org.json.JSONArray().put(MessageContent.segment("text", "text", text)))
+    }
+
+    suspend fun sendSegments(segments: org.json.JSONArray, target: ChatSession? = null,
+                             expectedProfile: String? = null): Boolean = withContext(Dispatchers.IO) {
+        require(segments.length() in 1..1000) { "消息段数量无效" }
         if (!sending.tryLock()) return@withContext false
         var ticket: SendTicket? = null
         try {
             ticket = gate.withLock {
                 val snapshot = mutable.value
                 val current = link ?: return@withLock null
-                val session = snapshot.selected ?: return@withLock null
-                if (text.isBlank() || snapshot.activeIndex < 0) return@withLock null
+                val session = target ?: snapshot.selected ?: return@withLock null
+                if (snapshot.activeIndex < 0 || (expectedProfile != null && current.profile != expectedProfile)) return@withLock null
                 sendSequence++
                 mutable.value = snapshot.copy(sending = true, error = null)
                 SendTicket(ReadTicket(current, current.profile, historyEpoch,
                     sessionIdentity(current.profile, session.id), sessionEpochs[sessionIdentity(current.profile, session.id)] ?: 0L, selectionSequence), session, sendSequence)
             }
             val request = ticket ?: return@withContext false
-            val result = request.read.link!!.adapter.sendMessage(request.session.id, request.session.isGroup, text)
+            val result = request.read.link!!.adapter.sendSegments(request.session, segments)
             gate.withLock {
                 if (link === request.read.link && isEpochCurrent(request.read)) {
                     result.onSuccess { message -> accept(request.read.profile, listOf(message)) }
@@ -330,6 +346,41 @@ class ProtocolController internal constructor(
                 }
             } finally { sending.unlock() }
         }
+    }
+
+    suspend fun action(name: String, session: ChatSession? = state.value.selected,
+                       params: org.json.JSONObject = org.json.JSONObject(),
+                       expectedProfile: String? = null): Result<org.json.JSONObject> = withContext(Dispatchers.IO) {
+        val current = gate.withLock {
+            link?.takeIf { expectedProfile == null || it.profile == expectedProfile }
+        } ?: return@withContext Result.failure(IllegalStateException("连接已切换或未连接，请重新打开此操作"))
+        val result = current.adapter.action(name, session, params)
+        gate.withLock {
+            if (link === current) {
+                result.onFailure { fail(it, "协议操作失败") }
+                result.onSuccess { mutable.value = mutable.value.copy(error = null) }
+                if (name == "recall" && result.isSuccess && session != null) {
+                    val id = params.optString("message_id")
+                    historyStore.redact(current.profile, session.id, id)
+                    mutable.value = mutable.value.copy(messages = mutable.value.messages.map {
+                        if (it.id == id && it.sessionId == session.id) it.copy(text = "[消息已撤回]", rawJson = """{"recalled":true}""") else it
+                    })
+                }
+            }
+        }
+        result
+    }
+
+    suspend fun openSession(qq: String, group: Boolean) = withContext(Dispatchers.IO) {
+        require(qq.matches(Regex("[1-9][0-9]{0,18}"))) { "会话编号必须为数字" }
+        val session = gate.withLock {
+            val profile = mutable.value.historyProfileKey ?: error("请先选择协议连接或离线账号")
+            val item = ChatSession("${if (group) "group" else "private"}:$qq", qq, group)
+            historyStore.saveSessions(profile, listOf(item))
+            mutable.value = mutable.value.copy(sessions = mergeSessions(mutable.value.sessions, listOf(item)))
+            item
+        }
+        session
     }
 
     private fun isEpochCurrent(ticket: ReadTicket): Boolean =

@@ -8,6 +8,9 @@
 - **process_runner.c** 改编自 AstrBot Android 的 MIT 许可实现，版权声明及完整许可证见 `native/LICENSE-AstrBot`。
 - **Apache Commons Compress 1.27.1**，Apache-2.0，许可证正文见 `native/LICENSE-Apache-2.0`；上游 <https://github.com/apache/commons-compress/blob/rel/commons-compress-1.27.1/LICENSE.txt>。
 - **Haze 1.7.3**（`dev.chrisbanes.haze:haze`），Christopher Banes 与 Haze 项目贡献者，Apache-2.0；用于玻璃主题的背景采样与模糊。许可证正文见 `native/LICENSE-Apache-2.0`，对应上游版本 <https://github.com/chrisbanes/haze/tree/1.7.3>。
+- **terminal_runner.c** 改编自 AstrBot Android 的 MIT 许可 PTY 实现，保留源码版权头，完整许可见 `native/LICENSE-AstrBot`。
+- **Coil 3.6.3**，Apache-2.0，用于本机图片及 GIF 解码；网络媒体先由应用按来源权限下载到受限缓存。
+- **CodeMirror 6、xterm 6、Prettier、sql-formatter 及其依赖**：离线编辑器与终端资源由 `studio/package-lock.json` 锁定，运行 `npm ci && npm run build` 重新打包。实际进入资源包的各 npm 包完整许可证汇总在 `app/src/main/assets/studio/THIRD_PARTY_LICENSES.txt`，构建时自动生成，另保留 esbuild 生成的 legal 文件。
 
 上述 Termux 包的可复核发行来源是 `runtime/sources.lock.json` 所锁定、按架构列出的 `.deb` URL 与 SHA-256；脚本可校验并提取这些包。Termux 包的源码归档、版本与上游哈希见各包的 Termux `build.sh` 及上述说明。由于锁文件没有 Termux 包的源码仓库提交 ID、补丁集或构建日志，仅凭仓库当前文件不能精确复现已有 Termux `.deb`；完整复现需找到生成该锁定 `.deb` 的 Termux 仓库修订版和配套补丁后，使用 Termux 构建系统构建，再运行 `scripts/prepare_runtime.py` 组装本应用资产。不得将运行本仓库脚本描述为从上游源重建 Termux 二进制。
 

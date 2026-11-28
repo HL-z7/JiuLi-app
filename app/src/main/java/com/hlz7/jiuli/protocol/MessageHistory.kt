@@ -13,6 +13,7 @@ interface MessageHistoryRepository {
     fun messages(profile: String, sessionId: String, limit: Int = 500): List<MessageEnvelope>
     fun clearSession(profile: String, sessionId: String)
     fun clearAll()
+    fun redact(profile: String, sessionId: String, messageId: String) {}
 }
 
 object MessageIdentity {

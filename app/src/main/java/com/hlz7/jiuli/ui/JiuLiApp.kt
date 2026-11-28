@@ -38,6 +38,9 @@ import com.hlz7.jiuli.runtime.RuntimeManager
 import com.hlz7.jiuli.runtime.RuntimeService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import androidx.compose.ui.graphics.Color
+import com.hlz7.jiuli.ui.glass.GlassBottomBar
+import com.hlz7.jiuli.ui.glass.GlassNavItem
 
 enum class Page(val title: String, val icon: ImageVector) {
     HOME("首页", Icons.Rounded.SpaceDashboard),
@@ -54,6 +57,7 @@ data class WorkspaceActions(val choose: () -> Unit, val open: () -> Unit, val sy
 fun JiuLiApp(runtime: RuntimeManager, protocols: ProtocolController, appearance: Appearance, onAppearance: (Appearance) -> Unit) {
     var page by rememberSaveable { mutableStateOf(Page.HOME) }
     var showInstall by rememberSaveable { mutableStateOf(false) }
+    var showManagement by rememberSaveable { mutableStateOf(false) }
     var clearWorkspace by remember { mutableStateOf(false) }
     var conversationOpen by rememberSaveable { mutableStateOf(false) }
     val state by runtime.state.collectAsStateWithLifecycle()
@@ -122,9 +126,11 @@ fun JiuLiApp(runtime: RuntimeManager, protocols: ProtocolController, appearance:
     val duration = motionDuration(340)
     val fadeDuration = motionDuration(200)
     val detail = page == Page.MESSAGE && conversationOpen
+    val glass = LocalGlassEnabled.current
+    val backdrop = LocalBackdropEnabled.current
     BackHandler(page != Page.HOME && !detail) { page = Page.HOME }
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(if (backdrop) Color.Transparent else MaterialTheme.colorScheme.background)) {
         val wide = maxWidth >= 840.dp
         Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
             if (wide) NavigationRail(containerColor = MaterialTheme.colorScheme.surface,
@@ -139,7 +145,7 @@ fun JiuLiApp(runtime: RuntimeManager, protocols: ProtocolController, appearance:
             }
             Scaffold(
                 modifier = Modifier.weight(1f),
-                containerColor = MaterialTheme.colorScheme.background,
+                containerColor = if (backdrop) Color.Transparent else MaterialTheme.colorScheme.background,
                 snackbarHost = { SnackbarHost(snackbar) },
                 topBar = {
                     if (!detail || wide) TopAppBar(
@@ -156,14 +162,15 @@ fun JiuLiApp(runtime: RuntimeManager, protocols: ProtocolController, appearance:
                         actions = {
                             IconButton(onClick = openDocs) { Icon(Icons.AutoMirrored.Rounded.HelpOutline, "打开使用文档", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
                         },
-                        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                        colors = TopAppBarDefaults.topAppBarColors(containerColor = if (backdrop) Color.Transparent else MaterialTheme.colorScheme.background),
                     )
                 },
                 bottomBar = {
                     if (!wide) AnimatedVisibility(visible = !detail,
                         enter = expandVertically(tween(fadeDuration)) + fadeIn(tween(fadeDuration)),
                         exit = shrinkVertically(tween(fadeDuration)) + fadeOut(tween(fadeDuration))) {
-                        Surface(shadowElevation = 5.dp) {
+                        if (glass) GlassBottomBar(Page.entries.map { GlassNavItem(it.title, it.icon) }, page.ordinal, { page = Page.entries[it] })
+                        else Surface(shadowElevation = 5.dp) {
                             NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
                                 Page.entries.forEach { item ->
                                     val selected = page == item
@@ -197,7 +204,8 @@ fun JiuLiApp(runtime: RuntimeManager, protocols: ProtocolController, appearance:
                         pageStates.SaveableStateProvider(destination.name) {
                             when (destination) {
                                 Page.HOME -> HomeScreen(state, protocolState, start, stop, prepareInstall,
-                                    { page = Page.ENV }, { page = Page.MESSAGE }, { page = Page.FILES }, restart)
+                                    { page = Page.ENV }, { page = Page.MESSAGE }, { page = Page.FILES }, restart,
+                                    { showManagement = true })
                                 Page.ENV -> EnvironmentScreen(state, runtime, prepareInstall, start, stop, restart, workspaceActions)
                                 Page.MESSAGE -> MessagesScreen(protocolState, protocols) { conversationOpen = it }
                                 Page.FILES -> FilesScreen(state, runtime, workspaceActions)
@@ -210,6 +218,7 @@ fun JiuLiApp(runtime: RuntimeManager, protocols: ProtocolController, appearance:
             }
         }
     }
+    if (showManagement) ManagementScreen(runtime, protocols) { showManagement = false }
     if (showInstall) InstallSheet(state, workspaceActions.choose, onDismiss = { showInstall = false }, onInstall = {
         showInstall = false
         RuntimeService.request(context, RuntimeService.ACTION_INSTALL)

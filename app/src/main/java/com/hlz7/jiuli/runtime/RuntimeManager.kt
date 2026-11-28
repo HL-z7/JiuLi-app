@@ -97,6 +97,7 @@ class RuntimeManager private constructor(context: Context) {
             check(marker.isFile) { "请先安装运行环境" }
             mutable.update { it.copy(busy = true, workspaceError = null, workspaceStatus = "正在双向同步") }
             val directory = File(guest, "root/jiuli")
+            exportPendingLocalFiles(directory)
             workspace.importInto(directory) { message -> mutable.update { it.copy(workspaceStatus = message) }; log(message) }
             workspace.exportFrom(directory) { message -> mutable.update { it.copy(workspaceStatus = message) }; log(message) }
             noteWorkspaceSynced()
@@ -115,8 +116,16 @@ class RuntimeManager private constructor(context: Context) {
     private suspend fun importWorkspace() {
         if (workspace.selectedTree() == null) return
         val directory = File(guest, "root/jiuli")
+        exportPendingLocalFiles(directory)
         workspace.importInto(directory) { message -> mutable.update { it.copy(workspaceStatus = message) }; log(message) }
         mutable.update { it.copy(workspaceStatus = "已导入共享文件 · ${workspace.displayName()}") }
+    }
+
+    private suspend fun exportPendingLocalFiles(directory: File) {
+        val pending = preferences.getStringSet("pendingLocalFiles", emptySet()).orEmpty().toSet()
+        if (pending.isEmpty() || workspace.selectedTree() == null) return
+        workspace.exportSelected(directory, pending)
+        check(preferences.edit().remove("pendingLocalFiles").commit()) { "待同步状态更新失败" }
     }
 
     private suspend fun exportWorkspace() {
@@ -152,9 +161,62 @@ class RuntimeManager private constructor(context: Context) {
 
     fun clearLogs() { mutable.update { it.copy(logs = emptyList()) } }
 
+    suspend fun writeProcessInput(text: String) = withContext(Dispatchers.IO) {
+        require(text.toByteArray().size <= 8192) { "单次输入不能超过 8 KiB" }
+        val owned = bot?.takeIf { it.isAlive } ?: error("框架进程未运行")
+        synchronized(owned.outputStream) {
+            owned.outputStream.write((text + "\n").toByteArray())
+            owned.outputStream.flush()
+        }
+    }
+
+    internal fun frameworkDirectory(): File = File(guest, "root/jiuli")
+    internal fun protocolDirectory(): File = WorkspaceMirror.safePrivateDirectory(app.filesDir, File(root, "protocols"))
+    internal fun hasLinuxQq(): Boolean = File(guest, "opt/QQ/qq").isFile
+
+    internal suspend fun <T> withStoppedFiles(block: suspend () -> T): T = operations.withLock {
+        check(bot == null && !mutable.value.busy && !InteractiveTerminal.get(app).state.value.running) { "请先停止框架与交互终端，并等待当前文件操作结束" }
+        mutable.update { it.copy(busy = true) }
+        try { block() } finally { mutable.update { it.copy(busy = false) } }
+    }
+
+    internal fun openShell(script: String, terminal: Boolean = false): Process {
+        check(marker.isFile) { "请先安装运行环境" }
+        verifyNative()
+        val builder = guestProcess(script)
+        if (terminal) {
+            val command = builder.command().toList()
+            builder.command(listOf(command.first(), "${app.applicationInfo.nativeLibraryDir}/libterminal-runner.so", "100", "28") + command.drop(1))
+        }
+        return builder.start()
+    }
+
+    suspend fun prepareProtocolQq(packageFile: File?) = withContext(Dispatchers.IO) {
+        operations.withLock {
+            check(marker.isFile && bot == null && !mutable.value.busy) { "请先安装环境并停止框架，再部署 Linux QQ" }
+            mutable.update { it.copy(busy = true, phase = "准备协议运行依赖", error = null) }
+            try {
+                runGuest("export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y --no-install-recommends xvfb xauth libnss3 libgbm1 libgtk-3-0t64 libasound2t64 libxss1 libxtst6 libsecret-1-0 libnotify4", 1800)
+                if (packageFile != null) {
+                    val expectedRoot = File(app.cacheDir, "release-downloads").canonicalFile.toPath()
+                    require(packageFile.canonicalFile.toPath().startsWith(expectedRoot) && packageFile.isFile) { "无效的 Linux QQ 附件" }
+                    val payload = File(cache, "linux-qq.deb")
+                    packageFile.copyTo(payload, overwrite = true)
+                    runGuest("export DEBIAN_FRONTEND=noninteractive; apt-get install -y /host-downloads/linux-qq.deb", 1800)
+                }
+                check(hasLinuxQq()) { "尚未安装 Linux QQ，请在协议安装源中填写兼容的 Linux QQ DEB 地址与 SHA-256" }
+                runGuest("""
+                    target=/opt/QQ/resources/app/app_launcher/index.js
+                    test -f "${'$'}target"
+                    if [ ! -f "${'$'}target.jiuli-backup" ]; then cp "${'$'}target" "${'$'}target.jiuli-backup"; fi
+                    printf '%s\n' "import('file:///root/jiuli-nc/active/napcat.mjs');" > "${'$'}target"
+                """.trimIndent(), 30)
+            } finally { mutable.update { it.copy(busy = false, phase = if (bot == null) "已安装，未启动" else "进程运行中") } }
+        }
+    }
+
     private fun log(line: String) {
-        val clean = line.replace(Regex("\\u001B\\[[;\\d]*[ -/]*[@-~]"), "")
-            .replace(Regex("(?i)(token|password|secret|authorization)([\\s:=]+)[^\\s,]+"), "$1$2[已隐藏]").take(2000)
+        val clean = LogRedactor.clean(line).take(2000)
         mutable.update { it.copy(logs = (it.logs + clean).takeLast(600)) }
     }
 
@@ -392,9 +454,12 @@ class RuntimeManager private constructor(context: Context) {
         val native = app.applicationInfo.nativeLibraryDir
         val temporary = File(root, "tmp").apply { mkdirs() }
         val args = listOf("$native/libprocess-runner.so", "$native/libproot.so", "--kill-on-exit", "--link2symlink", "-0",
-            "-r", guest.absolutePath, "-b", "/dev", "-b", "/proc", "-b", "/sys", "-b", "${cache.absolutePath}:/host-downloads", "-w", "/root",
+            "-r", guest.absolutePath, "-b", "/dev", "-b", "/proc", "-b", "/sys", "-b", "${cache.absolutePath}:/host-downloads",
+            "-b", "${File(root, "shm").apply { mkdirs() }.absolutePath}:/dev/shm",
+            "-b", "${protocolDirectory().absolutePath}:/root/jiuli-nc", "-w", "/root",
             "/usr/bin/env", "-i", "HOME=/root", "USER=root", "LANG=C.UTF-8", "TERM=xterm-256color",
             "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "JIULI_NO_AUTO_INSTALL=1", "PUPPETEER_SKIP_DOWNLOAD=1",
+            "TZ=${java.util.TimeZone.getDefault().id}",
             "/bin/bash", "-e", "-c", script)
         return ProcessBuilder(args).redirectErrorStream(true).directory(root).apply {
             environment().apply {
@@ -405,18 +470,25 @@ class RuntimeManager private constructor(context: Context) {
         }
     }
 
-    private fun runGuest(script: String, timeoutSeconds: Int) {
+    private suspend fun runGuest(script: String, timeoutSeconds: Int) = coroutineScope {
+        currentCoroutineContext().ensureActive()
         val process = guestProcess(script).start(); task = process
+        val owner = currentCoroutineContext().job
+        // A cancellation child destroys the process even while its stdout reader is blocked.
+        val cancellation = launch {
+            try { awaitCancellation() } finally { if (process.isAlive) process.destroy() }
+        }
         var timedOut = false
         val timer = Timer(true)
         timer.schedule(object : TimerTask() { override fun run() { timedOut = true; process.destroy() } }, timeoutSeconds * 1000L)
         try {
-            process.inputStream.bufferedReader().useLines { lines -> lines.forEach(::log) }
+            process.inputStream.bufferedReader().useLines { lines -> lines.forEach { owner.ensureActive(); log(it) } }
             val exit = process.waitFor()
             check(!timedOut) { "执行超时，可重试当前安装步骤" }
             currentCoroutineContextCheck()
+            owner.ensureActive()
             check(exit == 0) { "命令退出码 $exit，请查看终端日志" }
-        } finally { timer.cancel(); terminate(process); task = null }
+        } finally { cancellation.cancel(); timer.cancel(); terminate(process); task = null }
     }
 
     private fun terminate(process: Process) {

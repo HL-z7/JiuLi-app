@@ -34,7 +34,7 @@ internal val LocalGlassSource = staticCompositionLocalOf<HazeState?> { null }
 internal val LocalGlassDrift = staticCompositionLocalOf<State<Float>> { mutableFloatStateOf(0f) }
 
 @Composable
-internal fun GlassBackdrop(blurEnabled: Boolean, content: @Composable BoxScope.() -> Unit) {
+internal fun GlassBackdrop(blurEnabled: Boolean, backgroundLayer: @Composable BoxScope.() -> Unit, content: @Composable BoxScope.() -> Unit) {
     val tokens = LocalGlassTokens.current
     val colors = LocalGlassPalette.current
     val state = rememberHazeState(
@@ -68,7 +68,7 @@ internal fun GlassBackdrop(blurEnabled: Boolean, content: @Composable BoxScope.(
                         drawCircle(pink, radius, pinkCenter)
                     }
                 }
-            }.glassGrain(colors.text, tokens.noiseOpacity * 0.5f, tokens.noiseSpacing, tokens.noiseSize))
+            }.glassGrain(colors.text, tokens.noiseOpacity * 0.5f, tokens.noiseSpacing, tokens.noiseSize), content = backgroundLayer)
             Box(Modifier.matchParentSize(), content = content)
         }
     }

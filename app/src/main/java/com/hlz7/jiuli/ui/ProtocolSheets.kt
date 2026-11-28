@@ -101,6 +101,8 @@ fun ProtocolEditor(initial: ProtocolConfig?, controller: ProtocolController, ind
     // Tokens stay in memory until encrypted by the controller; never put them in saved UI state.
     var token by remember(index) { mutableStateOf("") }
     var allowHttp by rememberSaveable(index) { mutableStateOf(initial?.allowLanHttp ?: false) }
+    var allowPublic by rememberSaveable(index) { mutableStateOf(initial?.allowPublicHttp ?: false) }
+    var confirmPublic by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
@@ -120,11 +122,11 @@ fun ProtocolEditor(initial: ProtocolConfig?, controller: ProtocolController, ind
                         }
                     }
                 }
-                OutlinedTextField(base, { base = it }, Modifier.fillMaxWidth(), enabled = !saving,
+                OutlinedTextField(base, { base = it; allowPublic = false }, Modifier.fillMaxWidth(), enabled = !saving,
                     label = { Text("HTTP 服务地址") }, placeholder = { Text("https://example.com") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), singleLine = true,
                     shape = RoundedCornerShape(13.dp))
-                if (kind != ProtocolKind.ICQQ_WEB) OutlinedTextField(ws, { ws = it }, Modifier.fillMaxWidth(), enabled = !saving,
+                if (kind != ProtocolKind.ICQQ_WEB) OutlinedTextField(ws, { ws = it; allowPublic = false }, Modifier.fillMaxWidth(), enabled = !saving,
                     label = { Text("事件 WebSocket 地址") }, placeholder = { Text("wss://example.com/events") },
                     supportingText = { Text("可选；接收实时事件时需要填写") }, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), shape = RoundedCornerShape(13.dp))
@@ -139,23 +141,34 @@ fun ProtocolEditor(initial: ProtocolConfig?, controller: ProtocolController, ind
                     Checkbox(allowHttp, { allowHttp = it }, enabled = !saving)
                     Text("允许本机 / 局域网 HTTP", style = MaterialTheme.typography.bodySmall)
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(allowPublic, { if (it) confirmPublic = true else allowPublic = false }, enabled = !saving)
+                    Text("允许此公网地址使用明文 HTTP / WS", style = MaterialTheme.typography.bodySmall)
+                }
                 error?.let { ErrorNotice(it) }
             }
         }, confirmButton = {
             TextButton(onClick = {
-                val websocket = ws.trim().ifBlank {
-                    if (kind == ProtocolKind.ICQQ_WEB) (base.trim().trimEnd('/') + "-ws")
-                        .replaceFirst("https://", "wss://").replaceFirst("http://", "ws://") else ""
-                }
-                val config = ProtocolConfig(kind, base.trim(), websocket,
-                    token.ifBlank { initial?.accessToken.orEmpty() }, allowHttp, selfId.trim())
                 saving = true
                 scope.launch {
                     try {
+                        val normalized = com.hlz7.jiuli.protocol.ProtocolSecurity.normalizeBase(base, kind)
+                        val websocket = if (kind == ProtocolKind.ICQQ_WEB) (normalized + "-ws")
+                            .replaceFirst("https://", "wss://").replaceFirst("http://", "ws://") else ws.trim()
+                        val config = ProtocolConfig(kind, normalized, websocket,
+                            token.ifBlank { initial?.accessToken.orEmpty() }, allowHttp, selfId.trim(), allowPublic)
                         val saved = if (index == null) controller.save(config) else controller.update(index, config)
                         if (saved) { token = ""; onDismiss() } else error = controller.state.value.error ?: "保存失败"
+                    } catch (failure: Exception) {
+                        if (failure is kotlinx.coroutines.CancellationException) throw failure
+                        error = failure.message ?: "连接配置无效"
                     } finally { saving = false }
                 }
             }, enabled = !saving && base.isNotBlank() && selfId.isNotBlank()) { Text(if (saving) "保存中…" else "保存连接") }
         }, dismissButton = { TextButton(onClick = onDismiss, enabled = !saving) { Text("取消") } })
+    if (confirmPublic) AlertDialog(onDismissRequest = { confirmPublic = false },
+        title = { Text("允许这个连接使用明文传输？") },
+        text = { Text("HTTP / WS 不加密访问令牌、消息和管理操作。此授权只对当前连接保存；更改服务地址后需要重新确认。") },
+        confirmButton = { TextButton(onClick = { allowPublic = true; confirmPublic = false }) { Text("确认允许此连接") } },
+        dismissButton = { TextButton(onClick = { confirmPublic = false }) { Text("使用 HTTPS") } })
 }
