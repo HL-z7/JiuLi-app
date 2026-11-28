@@ -1,0 +1,161 @@
+package com.hlz7.jiuli.ui
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.hlz7.jiuli.protocol.ProtocolConfig
+import com.hlz7.jiuli.protocol.ProtocolController
+import com.hlz7.jiuli.protocol.ProtocolKind
+import com.hlz7.jiuli.protocol.ProtocolUiState
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ProtocolManagerSheet(state: ProtocolUiState, controller: ProtocolController, onDismiss: () -> Unit,
+                         onEdit: (Int) -> Unit, onAdd: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var working by remember { mutableStateOf(false) }
+    var remove by remember { mutableStateOf<Int?>(null) }
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.background) {
+        Column(Modifier.fillMaxWidth().heightIn(max = 650.dp).verticalScroll(rememberScrollState())
+            .padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("协议连接", style = MaterialTheme.typography.headlineSmall)
+                    Text("OneBot 11 / NapCat / icqq-web", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (working) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+            }
+            state.error?.let { ErrorNotice(it) }
+            if (state.configs.isEmpty()) EmptyPanel(Icons.Rounded.Cable, "添加第一个连接",
+                "填入已运行的协议端地址与账号，即可收发消息。")
+            state.configs.forEachIndexed { index, config ->
+                Panel {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        IconTile(Icons.Rounded.Hub)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(config.kind.label, style = MaterialTheme.typography.titleMedium)
+                            Text("机器人 ${config.selfId}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (state.activeIndex == index) StatusPill("当前连接", active = true)
+                    }
+                    Text(config.baseUrl, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilledTonalButton(onClick = {
+                            working = true
+                            scope.launch {
+                                try { controller.connect(index); onDismiss() } finally { working = false }
+                            }
+                        }, enabled = !working, shape = RoundedCornerShape(13.dp), modifier = Modifier.weight(1f)) { Text("连接") }
+                        OutlinedButton(onClick = {
+                            working = true
+                            scope.launch {
+                                try { controller.loadOffline(index); onDismiss() } finally { working = false }
+                            }
+                        }, enabled = !working, shape = RoundedCornerShape(13.dp), modifier = Modifier.weight(1f)) { Text("离线记录") }
+                        IconButton(onClick = { onEdit(index) }, enabled = !working) { Icon(Icons.Rounded.Edit, "编辑 ${config.kind.label} 连接") }
+                        IconButton(onClick = { remove = index }, enabled = !working) { Icon(Icons.Rounded.DeleteOutline, "删除 ${config.kind.label} 连接") }
+                    }
+                }
+            }
+            ActionButton("添加协议连接", Icons.Rounded.Add, onAdd, Modifier.fillMaxWidth(), enabled = !working)
+            if (state.activeIndex >= 0) OutlinedButton(onClick = {
+                scope.launch { controller.disconnect() }
+            }, enabled = !working, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(15.dp)) {
+                Icon(Icons.Rounded.LinkOff, null, Modifier.size(18.dp)); Spacer(Modifier.width(7.dp)); Text("断开当前连接")
+            }
+            Text("NapCat 通过 OneBot 11 标准接口接入。账号登录和协议服务由你配置的协议端提供。",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+    remove?.let { index ->
+        AlertDialog(onDismissRequest = { remove = null }, title = { Text("删除这个连接？") },
+            text = { Text("会移除已保存的连接配置。本机加密消息缓存保留，可用同一账号重新连接后查看。") },
+            confirmButton = { TextButton(onClick = {
+                remove = null
+                scope.launch { controller.remove(index) }
+            }) { Text("删除连接") } },
+            dismissButton = { TextButton(onClick = { remove = null }) { Text("取消") } })
+    }
+}
+
+@Composable
+fun ProtocolEditor(initial: ProtocolConfig?, controller: ProtocolController, index: Int?, onDismiss: () -> Unit) {
+    var kind by rememberSaveable(index) { mutableStateOf(initial?.kind ?: ProtocolKind.ONEBOT_V11) }
+    var base by rememberSaveable(index) { mutableStateOf(initial?.baseUrl.orEmpty()) }
+    var ws by rememberSaveable(index) { mutableStateOf(initial?.eventWebSocketUrl.orEmpty()) }
+    var selfId by rememberSaveable(index) { mutableStateOf(initial?.selfId.orEmpty()) }
+    // Tokens stay in memory until encrypted by the controller; never put them in saved UI state.
+    var token by remember(index) { mutableStateOf("") }
+    var allowHttp by rememberSaveable(index) { mutableStateOf(initial?.allowLanHttp ?: false) }
+    var menu by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    AlertDialog(onDismissRequest = { if (!saving) onDismiss() }, icon = { Icon(Icons.Rounded.Cable, null) },
+        title = { Text(if (initial == null) "添加协议连接" else "编辑协议连接") },
+        text = {
+            Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box {
+                    OutlinedButton(onClick = { menu = true }, enabled = !saving, shape = RoundedCornerShape(12.dp)) {
+                        Text(kind.label); Spacer(Modifier.width(8.dp)); Icon(Icons.Rounded.ExpandMore, null)
+                    }
+                    DropdownMenu(menu, { menu = false }) {
+                        ProtocolKind.entries.forEach { candidate ->
+                            DropdownMenuItem(text = { Text(candidate.label) }, onClick = { kind = candidate; menu = false })
+                        }
+                    }
+                }
+                OutlinedTextField(base, { base = it }, Modifier.fillMaxWidth(), enabled = !saving,
+                    label = { Text("HTTP 服务地址") }, placeholder = { Text("https://example.com") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), singleLine = true,
+                    shape = RoundedCornerShape(13.dp))
+                if (kind != ProtocolKind.ICQQ_WEB) OutlinedTextField(ws, { ws = it }, Modifier.fillMaxWidth(), enabled = !saving,
+                    label = { Text("事件 WebSocket 地址") }, placeholder = { Text("wss://example.com/events") },
+                    supportingText = { Text("可选；接收实时事件时需要填写") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), shape = RoundedCornerShape(13.dp))
+                OutlinedTextField(selfId, { selfId = it }, Modifier.fillMaxWidth(), enabled = !saving,
+                    label = { Text("机器人 QQ 号") }, supportingText = { Text("用于按账号隔离本机消息记录") },
+                    singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), shape = RoundedCornerShape(13.dp))
+                OutlinedTextField(token, { token = it }, Modifier.fillMaxWidth(), enabled = !saving,
+                    label = { Text(if (initial == null) "访问令牌" else "新令牌（留空保持不变）") }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), shape = RoundedCornerShape(13.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(allowHttp, { allowHttp = it }, enabled = !saving)
+                    Text("允许本机 / 局域网 HTTP", style = MaterialTheme.typography.bodySmall)
+                }
+                error?.let { ErrorNotice(it) }
+            }
+        }, confirmButton = {
+            TextButton(onClick = {
+                val websocket = ws.trim().ifBlank {
+                    if (kind == ProtocolKind.ICQQ_WEB) (base.trim().trimEnd('/') + "-ws")
+                        .replaceFirst("https://", "wss://").replaceFirst("http://", "ws://") else ""
+                }
+                val config = ProtocolConfig(kind, base.trim(), websocket,
+                    token.ifBlank { initial?.accessToken.orEmpty() }, allowHttp, selfId.trim())
+                saving = true
+                scope.launch {
+                    try {
+                        val saved = if (index == null) controller.save(config) else controller.update(index, config)
+                        if (saved) { token = ""; onDismiss() } else error = controller.state.value.error ?: "保存失败"
+                    } finally { saving = false }
+                }
+            }, enabled = !saving && base.isNotBlank() && selfId.isNotBlank()) { Text(if (saving) "保存中…" else "保存连接") }
+        }, dismissButton = { TextButton(onClick = onDismiss, enabled = !saving) { Text("取消") } })
+}

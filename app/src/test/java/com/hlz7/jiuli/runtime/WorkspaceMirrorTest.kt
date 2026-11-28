@@ -2,11 +2,31 @@ package com.hlz7.jiuli.runtime
 
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
 
 class WorkspaceMirrorTest {
+    @Test
+    fun textPreviewPreservesUnicodeAndRejectsBinaryOrMalformedInput() {
+        val content = "插件配置：\n名称: 九黎 🌿\n"
+        assertEquals(content, WorkspaceMirror.decodeTextPreview(("\uFEFF" + content).toByteArray()))
+        assertEquals("", WorkspaceMirror.decodeTextPreview(byteArrayOf()))
+        assertThrows(IllegalArgumentException::class.java) {
+            WorkspaceMirror.decodeTextPreview(byteArrayOf(0x50, 0x4b, 0x00, 0x03))
+        }
+        assertThrows(IllegalStateException::class.java) {
+            WorkspaceMirror.decodeTextPreview(byteArrayOf(0xC0.toByte(), 0xAF.toByte()))
+        }
+        val exactLimit = ByteArray(WorkspaceMirror.MAX_PREVIEW_BYTES) { 'a'.code.toByte() }
+        assertEquals(exactLimit.size, WorkspaceMirror.decodeTextPreview(exactLimit).length)
+        assertThrows(IllegalArgumentException::class.java) {
+            WorkspaceMirror.decodeTextPreview(exactLimit + byteArrayOf(97))
+        }
+    }
+
     @Test
     fun rejectsTraversalAndSeparatorNames() {
         listOf("", ".", "..", "../escape", "a/b", "a\\b", "bad\u0000name", "x".repeat(256), "字".repeat(86)).forEach { name ->

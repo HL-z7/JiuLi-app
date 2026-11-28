@@ -10,9 +10,20 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.nio.file.Files
 import java.util.UUID
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+
+data class WorkspaceFile(
+    val name: String,
+    val isDirectory: Boolean,
+    val size: Long,
+    val modifiedAt: Long,
+    val uri: Uri,
+    val mime: String,
+)
 
 class WorkspaceMirror(context: Context) {
     private val app = context.applicationContext
@@ -41,7 +52,8 @@ class WorkspaceMirror(context: Context) {
             require(folderInfo.first == DocumentsContract.Document.MIME_TYPE_DIR) { "所选位置不是可写文件夹" }
             name = folderInfo.second?.takeIf(String::isNotBlank)
                 ?: rootId.substringAfter(':', rootId).substringAfterLast('/').ifBlank { "所选文件夹" }
-            ensureDirectory(uri, rootId, WORKSPACE_NAME)
+            val workspaceId = ensureDirectory(uri, rootId, WORKSPACE_NAME)
+            WORKSPACE_DIRS.forEach { ensureDirectory(uri, workspaceId, it) }
         }
         val previous = selectedTree()
         val saved = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
@@ -56,6 +68,86 @@ class WorkspaceMirror(context: Context) {
     }
 
     fun displayName(): String? = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_TREE_NAME, null)
+
+    fun location(): String? = selectedTree()?.let { tree ->
+        val id = DocumentsContract.getTreeDocumentId(tree)
+        if (tree.authority == "com.android.externalstorage.documents" && id.startsWith("primary:")) {
+            listOf("内部存储", id.substringAfter(':').trim('/'), WORKSPACE_NAME)
+                .filter(String::isNotBlank).joinToString("/")
+        } else "${displayName() ?: "所选文件夹"}/$WORKSPACE_NAME"
+    }
+
+    fun workspaceUri(): Uri? = selectedTree()?.let { tree ->
+        val id = ensureDirectory(tree, DocumentsContract.getTreeDocumentId(tree), WORKSPACE_NAME)
+        documentUri(tree, id)
+    }
+
+    /** Resolve each segment through the provider, never concatenate untrusted document IDs. */
+    private fun resolve(path: List<String>): Pair<Uri, Entry> {
+        val tree = selectedTree() ?: error("请先选择共享文件夹")
+        require(path.size <= MAX_DEPTH) { "文件夹层级超过限制" }
+        require(path.isEmpty() || path.first() in WORKSPACE_DIRS) { "只能访问 config、data 和 plugins" }
+        val id = ensureDirectory(tree, DocumentsContract.getTreeDocumentId(tree), WORKSPACE_NAME)
+        var current = Entry(id, WORKSPACE_NAME, DocumentsContract.Document.MIME_TYPE_DIR)
+        path.forEach { name ->
+            validateName(name)
+            require(current.mime == DocumentsContract.Document.MIME_TYPE_DIR) { "路径中包含普通文件" }
+            current = findChild(tree, current.id, name) ?: error("文件已移动或删除：$name")
+        }
+        return tree to current
+    }
+
+    suspend fun listFiles(path: List<String>): List<WorkspaceFile> {
+        currentCoroutineContext().ensureActive()
+        val (tree, directory) = resolve(path)
+        require(directory.mime == DocumentsContract.Document.MIME_TYPE_DIR) { "所选位置不是文件夹" }
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, directory.id)
+        return resolver.query(childrenUri, arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+        ), null, null, null)?.use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    currentCoroutineContext().ensureActive()
+                    val id = cursor.getString(0) ?: continue
+                    val name = cursor.getString(1) ?: continue
+                    val mime = cursor.getString(2) ?: continue
+                    validateName(name)
+                    if (path.isEmpty() && name !in WORKSPACE_DIRS) continue
+                    require(size < MAX_ENTRIES) { "文件夹条目过多" }
+                    add(WorkspaceFile(name, mime == DocumentsContract.Document.MIME_TYPE_DIR,
+                        if (cursor.isNull(3)) -1 else cursor.getLong(3),
+                        if (cursor.isNull(4)) 0 else cursor.getLong(4), documentUri(tree, id), mime))
+                }
+            }.sortedWith(compareByDescending<WorkspaceFile> { it.isDirectory }.thenBy { it.name.lowercase() })
+        } ?: error("无法读取文件夹，请重新授权")
+    }
+
+    suspend fun previewText(path: List<String>): String {
+        val (tree, entry) = resolve(path)
+        require(entry.mime != DocumentsContract.Document.MIME_TYPE_DIR) { "文件夹不能预览为文本" }
+        return resolver.openInputStream(documentUri(tree, entry.id))?.use { input ->
+            val output = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                var count = input.read(buffer)
+                if (count < 0) break
+                if (count == 0) {
+                    val single = input.read()
+                    if (single < 0) break
+                    buffer[0] = single.toByte()
+                    count = 1
+                }
+                require(output.size() + count <= MAX_PREVIEW_BYTES) { "文件超过 256 KiB，请用外部应用打开" }
+                output.write(buffer, 0, count)
+            }
+            decodeTextPreview(output.toByteArray())
+        } ?: error("无法读取所选文件")
+    }
 
     suspend fun importInto(jiuliDirectory: File, onProgress: (String) -> Unit = {}): Int {
         val tree = selectedTree() ?: return 0
@@ -376,6 +468,19 @@ class WorkspaceMirror(context: Context) {
     }
 
     companion object {
+        internal const val MAX_PREVIEW_BYTES = 256 * 1024
+
+        internal fun decodeTextPreview(bytes: ByteArray): String {
+            require(bytes.size <= MAX_PREVIEW_BYTES) { "文件超过 256 KiB，请用外部应用打开" }
+            require(bytes.none { it == 0.toByte() }) { "此文件不是可预览的 UTF-8 文本，请用外部应用打开" }
+            return try {
+                Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString().removePrefix("\uFEFF")
+            } catch (_: java.nio.charset.CharacterCodingException) {
+                error("此文件不是 UTF-8 文本，请用外部应用打开")
+            }
+        }
+
         internal fun safePrivateDirectory(anchor: File, directory: File): File {
             val anchorPath = anchor.absoluteFile.toPath().normalize()
             val requested = directory.absoluteFile.toPath().normalize()
