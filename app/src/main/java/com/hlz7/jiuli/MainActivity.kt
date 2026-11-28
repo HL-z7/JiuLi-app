@@ -3,7 +3,21 @@ package com.hlz7.jiuli
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.heightIn
@@ -25,6 +39,8 @@ import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Checkbox
@@ -115,29 +131,87 @@ private fun JiuLiApp(runtime: RuntimeManager, protocols: ProtocolController, onI
     var page by remember { mutableStateOf(Page.HOME) }
     val state by runtime.state.collectAsState()
     val protocolState by protocols.state.collectAsState()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val workspacePicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            val previousTree = runtime.workspaceTreeUri()
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+                scope.launch {
+                    try {
+                        runtime.setWorkspaceTree(uri)
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        if (previousTree != uri) runCatching {
+                            context.contentResolver.releasePersistableUriPermission(uri,
+                                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                        }
+                        runtime.reportWorkspaceError(error.message ?: "无法授权所选文件夹")
+                    }
+                }
+            } catch (error: Exception) {
+                runtime.reportWorkspaceError(error.message ?: "无法保存文件夹授权")
+            }
+        }
+    }
     Scaffold(
         containerColor = Canvas,
-        topBar = { TopAppBar(title = { Column {
-            Text("JIULI", fontSize = 12.sp, letterSpacing = 2.sp, color = Teal, fontWeight = FontWeight.Bold)
-            Text(page.title, fontWeight = FontWeight.SemiBold, color = Ink)
-        } }) },
-        bottomBar = { NavigationBar(containerColor = Color.White) {
+        topBar = { TopAppBar(title = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+                Surface(color = Ink, shape = RoundedCornerShape(12.dp)) {
+                    Text("JL", Modifier.padding(horizontal = 9.dp, vertical = 6.dp), color = Color(0xFF71E2D2), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text("JIULI CONSOLE", fontSize = 10.sp, letterSpacing = 1.4.sp, color = Teal, fontWeight = FontWeight.Bold)
+                    Text(page.title, fontWeight = FontWeight.Bold, color = Ink, fontSize = 18.sp)
+                }
+            }
+        }) },
+        bottomBar = { NavigationBar(containerColor = Color.White, tonalElevation = 10.dp) {
             Page.entries.forEach { item -> NavigationBarItem(
-                selected = page == item, onClick = { page = item }, icon = { Icon(item.icon, null) }, label = { Text(item.title) }
+                selected = page == item, onClick = { page = item }, icon = { Icon(item.icon, null) },
+                label = { Text(item.title, fontWeight = if (page == item) FontWeight.SemiBold else FontWeight.Normal) },
+                alwaysShowLabel = true
             ) }
         } }
     ) { insets ->
-        when (page) {
-            Page.HOME -> HomePage(state.installed, state.running, state.phase, state.progress, onInstall, onStart, onStop,
-                onOpenEnvironment = { page = Page.ENV }, onOpenMessages = { page = Page.MESSAGE }, modifier = Modifier.padding(insets))
-            Page.ENV -> Column(Modifier.padding(insets).fillMaxSize()) {
-                RuntimeActions(runtime, state.busy, state.running, state.installed)
-                EnvironmentPage(state.phase, state.progress, state.installed, state.running, state.busy, state.logs, state.error,
-                    onInstall, onStart, onStop, modifier = Modifier.weight(1f))
+        AnimatedContent(
+            targetState = page,
+            modifier = Modifier.fillMaxSize(),
+            transitionSpec = {
+                val direction = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+                (fadeIn(tween(220)) + slideInHorizontally(tween(280)) { direction * it / 12 }) togetherWith
+                    (fadeOut(tween(150)) + slideOutHorizontally(tween(220)) { -direction * it / 16 })
+            },
+            label = "main-page-transition"
+        ) { targetPage ->
+            when (targetPage) {
+                Page.HOME -> HomePage(state.installed, state.running, state.phase, state.progress, onInstall, onStart, onStop,
+                    onOpenEnvironment = { page = Page.ENV }, onOpenMessages = { page = Page.MESSAGE }, modifier = Modifier.padding(insets))
+                Page.ENV -> Column(Modifier.padding(insets).fillMaxSize()) {
+                    RuntimeActions(runtime, state.busy, state.running, state.installed)
+                    EnvironmentPage(state.phase, state.progress, state.installed, state.running, state.busy, state.logs, state.error,
+                        onInstall, onStart, onStop, modifier = Modifier.weight(1f))
+                }
+                Page.MESSAGE -> MessagesPage(protocolState, protocols, modifier = Modifier.padding(insets))
+                Page.SETTINGS -> SettingsPage(protocolState, state.heapMb, state.workspaceName, state.workspaceStatus, state.error,
+                    syncEnabled = state.installed && !state.running && !state.busy,
+                    workspaceEditable = !state.running && !state.busy,
+                    onOpenMessages = { page = Page.MESSAGE }, onHeapChange = { runtime.setHeap(it) },
+                    onPickWorkspace = { workspacePicker.launch(null) }, onClearWorkspace = { scope.launch {
+                        try { runtime.setWorkspaceTree(null) }
+                        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                        catch (error: Exception) { runtime.reportWorkspaceError(error.message ?: "取消共享文件夹失败") }
+                    } },
+                    onSyncWorkspace = { scope.launch { runtime.syncWorkspace() } }, modifier = Modifier.padding(insets))
             }
-            Page.MESSAGE -> MessagesPage(protocolState, protocols, modifier = Modifier.padding(insets))
-            Page.SETTINGS -> SettingsPage(protocolState, state.heapMb, onOpenMessages = { page = Page.MESSAGE },
-                onHeapChange = { runtime.setHeap(it) }, modifier = Modifier.padding(insets))
         }
     }
 }
@@ -146,54 +220,86 @@ private fun JiuLiApp(runtime: RuntimeManager, protocols: ProtocolController, onI
 private fun HomePage(installed: Boolean, running: Boolean, phase: String, progress: Float, onInstall: () -> Unit,
                      onStart: () -> Unit, onStop: () -> Unit, onOpenEnvironment: () -> Unit,
                      onOpenMessages: () -> Unit, modifier: Modifier = Modifier) {
-    LazyColumn(modifier.fillMaxSize().padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        item { Spacer(Modifier.height(2.dp)); HeroCard(running) }
+    LazyColumn(modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        item {
+            Spacer(Modifier.height(4.dp))
+            SectionTitle("控制台", "机器人运行状态与常用操作")
+        }
+        item { HeroCard(running, installed) }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                MetricCard("运行状态", if (running) "运行中" else "已停止", if (running) Teal else Muted, Modifier.weight(1f))
-                MetricCard("运行环境", if (installed) "已就绪" else "未安装", if (installed) Teal else Muted, Modifier.weight(1f))
+                MetricCard("服务状态", if (running) "正在运行" else "已停止", if (running) Teal else Muted, Modifier.weight(1f))
+                MetricCard("运行环境", if (installed) "已就绪" else "待安装", if (installed) Teal else Muted, Modifier.weight(1f))
             }
         }
         item {
-            SectionTitle("快捷操作", "常用的机器人管理入口")
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                FilledTonalButton(onClick = onOpenEnvironment, modifier = Modifier.weight(1f)) {
-                    Icon(Icons.Rounded.Terminal, null); Spacer(Modifier.width(6.dp)); Text("安装环境")
-                }
-                Button(onClick = if (running) onStop else onStart, enabled = installed, modifier = Modifier.weight(1f)) {
-                    Text(if (running) "停止机器人" else "启动机器人")
+            SectionTitle("快捷操作", "一键管理本机运行环境")
+            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(24.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)) {
+                Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Surface(color = Color(0xFFEAF6F4), shape = RoundedCornerShape(13.dp)) {
+                            Icon(Icons.Rounded.Terminal, null, Modifier.padding(10.dp), tint = Teal)
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text("运行环境", fontWeight = FontWeight.Bold, color = Ink)
+                            Text(if (phase.isBlank()) "下载与安装由你手动触发" else "$phase · ${(progress * 100).toInt()}%", color = Muted, fontSize = 12.sp)
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        FilledTonalButton(onClick = onOpenEnvironment, modifier = Modifier.weight(1f)) { Text(if (installed) "管理环境" else "安装环境") }
+                        Button(onClick = if (running) onStop else onStart, enabled = installed, modifier = Modifier.weight(1f)) {
+                            Text(if (running) "停止机器人" else "启动机器人")
+                        }
+                    }
                 }
             }
         }
-        item { FeatureCard("消息收发", "统一管理 OneBot11 与兼容协议的会话", "进入消息中心", onOpenMessages) }
-        item { FeatureCard("环境进度", if (phase.isBlank()) "安装由你手动触发，进度与终端日志在此查看" else "$phase · ${(progress * 100).toInt()}%", "查看环境", onOpenEnvironment) }
-        item { Spacer(Modifier.height(12.dp)) }
+        item { FeatureCard("消息中心", "统一查看和发送协议会话", "打开", onOpenMessages) }
+        item { Spacer(Modifier.height(10.dp)) }
     }
 }
 
 @Composable
-private fun HeroCard(running: Boolean) {
-    Card(colors = CardDefaults.cardColors(containerColor = Ink), shape = RoundedCornerShape(26.dp)) {
-        Column(Modifier.fillMaxWidth().padding(22.dp), verticalArrangement = Arrangement.spacedBy(15.dp)) {
+private fun HeroCard(running: Boolean, installed: Boolean) {
+    val statusTint by androidx.compose.animation.animateColorAsState(
+        if (running) Color(0xFF68E4D3) else Color(0xFFFFD08A), label = "hero-status-color"
+    )
+    Card(shape = RoundedCornerShape(28.dp), elevation = CardDefaults.cardElevation(defaultElevation = 5.dp)) {
+        Column(
+            Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(Color(0xFF142433), Color(0xFF1C3B4C), Color(0xFF17665F))))
+                .padding(22.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Surface(color = Color(0xFF203847), shape = RoundedCornerShape(14.dp)) {
-                    Text("JL", Modifier.padding(horizontal = 13.dp, vertical = 10.dp), color = Color(0xFF54E3CF), fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Surface(color = Color(0x30FFFFFF), shape = RoundedCornerShape(14.dp)) {
+                    Text("JL", Modifier.padding(horizontal = 13.dp, vertical = 10.dp), color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 19.sp)
                 }
                 Spacer(Modifier.width(12.dp))
-                Column { Text("JiuLi Bot", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold); Text("安卓原生控制台", color = Color(0xFFA8B8C7), fontSize = 13.sp) }
-                Spacer(Modifier.weight(1f))
-                Surface(color = if (running) Color(0xFF174B47) else Color(0xFF303A45), shape = RoundedCornerShape(50)) {
-                    Text(if (running) "● 在线" else "● 离线", Modifier.padding(horizontal = 12.dp, vertical = 7.dp), color = if (running) Color(0xFF6BE7D4) else Color(0xFFCBD5DF), fontSize = 12.sp)
+                Column(Modifier.weight(1f)) {
+                    Text("JIULI BOT", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                    Text("安卓原生控制台", color = Color(0xFFC2D3D8), fontSize = 12.sp)
+                }
+                Surface(color = Color(0x25FFFFFF), shape = RoundedCornerShape(50)) {
+                    Row(Modifier.padding(horizontal = 11.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(Modifier.size(7.dp).background(statusTint, CircleShape))
+                        Text(if (running) "运行中" else "已停止", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
-            Text("管理你的机器人运行环境、服务状态与消息会话。", color = Color(0xFFD1DBE3), fontSize = 14.sp, lineHeight = 21.sp)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(if (running) "机器人正在运行" else "让管理更简单", color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                Text(if (installed) "环境已准备好，你可以启动服务或管理消息。" else "先安装独立运行环境，再启动你的 JiuLi 服务。",
+                    color = Color(0xFFD2E0E3), fontSize = 13.sp, lineHeight = 19.sp)
+            }
         }
     }
 }
 
 @Composable
 private fun MetricCard(label: String, value: String, tint: Color, modifier: Modifier = Modifier) {
-    Card(modifier, colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp)) {
+    Card(modifier.animateContentSize(), colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(22.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(label, color = Muted, fontSize = 13.sp)
             Text(value, color = tint, fontWeight = FontWeight.Bold, fontSize = 18.sp)
@@ -204,6 +310,7 @@ private fun MetricCard(label: String, value: String, tint: Color, modifier: Modi
 @Composable
 private fun EnvironmentPage(phase: String, progress: Float, installed: Boolean, running: Boolean, busy: Boolean, logs: List<String>, error: String?,
                             onInstall: () -> Unit, onStart: () -> Unit, onStop: () -> Unit, modifier: Modifier = Modifier) {
+    val animatedProgress by androidx.compose.animation.core.animateFloatAsState(progress.coerceIn(0f, 1f), label = "runtime-progress")
     LazyColumn(modifier.fillMaxSize().padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item { SectionTitle("运行环境", "单独管理 JiuLi 所需 Linux 与 Node.js 环境") }
         item {
@@ -211,9 +318,9 @@ private fun EnvironmentPage(phase: String, progress: Float, installed: Boolean, 
                 Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) { Text("Ubuntu / Node.js / pnpm", fontWeight = FontWeight.Bold, color = Ink); Text(if (installed) "环境已验证" else "尚未初始化", color = Muted, fontSize = 13.sp) }
-                        if (busy) CircularProgressIndicator(progress = { progress }, color = Teal)
+                        if (busy) CircularProgressIndicator(progress = { animatedProgress }, color = Teal)
                     }
-                    if (phase.isNotBlank()) Text("$phase · ${(progress * 100).toInt()}%", color = Teal, fontSize = 13.sp)
+                    if (phase.isNotBlank()) Text("$phase · ${(animatedProgress * 100).toInt()}%", color = Teal, fontSize = 13.sp)
                     if (error != null) Text(error, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = onInstall, enabled = !installed && !busy, modifier = Modifier.weight(1f)) { Text(if (installed) "已安装" else "安装环境") }
@@ -427,15 +534,62 @@ private fun BoxMenu(label: String, expanded: Boolean, onExpand: () -> Unit, onDi
 }
 
 @Composable
-private fun SettingsPage(state: ProtocolUiState, heapMb: Int, onOpenMessages: () -> Unit, onHeapChange: (Int) -> Unit, modifier: Modifier = Modifier) {
-    LazyColumn(modifier.fillMaxSize().padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        item { SectionTitle("设置", "连接、运行与隐私") }
-        item { FeatureCard("协议连接", "${state.configs.size} 个已保存连接 · ${state.status}", "管理", onOpenMessages) }
+private fun SettingsPage(
+    state: ProtocolUiState,
+    heapMb: Int,
+    workspaceName: String?,
+    workspaceStatus: String,
+    workspaceError: String?,
+    syncEnabled: Boolean,
+    workspaceEditable: Boolean,
+    onOpenMessages: () -> Unit,
+    onHeapChange: (Int) -> Unit,
+    onPickWorkspace: () -> Unit,
+    onClearWorkspace: () -> Unit,
+    onSyncWorkspace: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    LazyColumn(modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        item { Spacer(Modifier.height(4.dp)); SectionTitle("偏好设置", "管理数据位置、连接与运行资源") }
+        item { FeatureCard("协议连接", "${state.configs.size} 个已保存连接 · ${state.status}", "前往管理", onOpenMessages) }
         item {
-            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
-                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Node.js 堆内存上限", color = Ink, fontWeight = FontWeight.SemiBold)
-                    Text("当前 $heapMb MB；启动机器人时生效。低内存手机建议 384–768 MB。", color = Muted, fontSize = 12.sp)
+            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(24.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp), modifier = Modifier.animateContentSize()) {
+                Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Surface(color = Color(0xFFE7F4F1), shape = RoundedCornerShape(14.dp)) {
+                            Icon(Icons.Rounded.FolderOpen, null, Modifier.padding(11.dp), tint = Teal)
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text("共享工作区", color = Ink, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            Text(workspaceName ?: "选择一个可由文件管理器访问的位置", color = Muted, fontSize = 12.sp)
+                        }
+                    }
+                    Text(
+                        "框架仍在应用私有 Linux 环境中运行。这里通过系统文件夹授权镜像 config、data、plugins：启动前导入，停止后导出；不是实时目录挂载。请先停止机器人，再用文件管理器编辑；下次启动时导入这些更改。运行期间修改共享文件可能被停止时的导出覆盖。",
+                        color = Muted, fontSize = 12.sp, lineHeight = 18.sp
+                    )
+                    Text("同步状态：$workspaceStatus", color = Teal, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    workspaceError?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
+                    Text("请只选择可信文件夹。配置与插件数据可能包含账号信息；共享目录由你选定的文件管理器管理。",
+                        color = Color(0xFF8A5A22), fontSize = 11.sp, lineHeight = 16.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onPickWorkspace, enabled = workspaceEditable, modifier = Modifier.weight(1f)) { Text(if (workspaceName == null) "选择文件夹" else "更换") }
+                        if (workspaceName != null) OutlinedButton(onClick = onClearWorkspace, enabled = workspaceEditable) { Text("取消授权") }
+                    }
+                    OutlinedButton(onClick = onSyncWorkspace, enabled = workspaceName != null && syncEnabled, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Rounded.Sync, null)
+                        Spacer(Modifier.width(7.dp))
+                        Text(if (syncEnabled) "立即双向同步" else "停止机器人后可同步")
+                    }
+                }
+            }
+        }
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(24.dp), modifier = Modifier.animateContentSize()) {
+                Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Node.js 内存", color = Ink, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text("启动机器人时生效 · 低内存手机建议 384–768 MB", color = Muted, fontSize = 12.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedButton(onClick = { onHeapChange((heapMb - 128).coerceAtLeast(128)) }) { Text("−") }
                         Text("$heapMb MB", Modifier.weight(1f), color = Teal, fontWeight = FontWeight.Bold)
@@ -444,10 +598,10 @@ private fun SettingsPage(state: ProtocolUiState, heapMb: Int, onOpenMessages: ()
                 }
             }
         }
-        item { SettingCard("数据与隐私", "访问令牌和本地消息历史均通过 Android Keystore 的 AES-GCM 加密；清理操作只删除本机缓存，不影响协议服务端记录") }
-        item { SettingCard("兼容范围", "支持 OneBot 11 文本消息与 icqq-web 文本接口；NapCatQQ 使用 OneBot 11 接口") }
-        item { SettingCard("JiuLi 文档", "hlz7.com/jiuli") }
-        item { SettingCard("关于", "JiuLi Android · 0.2.0") }
+        item { SettingCard("隐私与存储", "访问令牌和消息历史使用 Android Keystore AES-GCM 加密。共享工作区是你主动选择的明文文件镜像；取消授权不删除共享目录文件。") }
+        item { SettingCard("协议支持", "OneBot 11、NapCat OneBot 接口与 icqq-web 文本收发。协议需预先运行并完成账号登录。") }
+        item { SettingCard("关于 JiuLi", "原生 Android 控制台 · 版本 0.3.0 · 文档 hlz7.com/jiuli") }
+        item { Spacer(Modifier.height(12.dp)) }
     }
 }
 
@@ -461,7 +615,9 @@ private fun SectionTitle(title: String, subtitle: String) {
 
 @Composable
 private fun FeatureCard(title: String, description: String, action: String, onClick: () -> Unit) {
-    Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp), onClick = onClick) {
+    Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(22.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp), onClick = onClick,
+        modifier = Modifier.animateContentSize()) {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text(title, fontWeight = FontWeight.Bold, color = Ink); Text(description, color = Muted, fontSize = 12.sp)

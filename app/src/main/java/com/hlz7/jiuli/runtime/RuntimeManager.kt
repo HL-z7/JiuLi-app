@@ -1,6 +1,7 @@
 package com.hlz7.jiuli.runtime
 
 import android.content.Context
+import android.net.Uri
 import android.os.Build
 import android.system.Os
 import kotlinx.coroutines.*
@@ -27,6 +28,7 @@ import java.util.concurrent.TimeUnit
     val phase: String = "尚未安装", val progress: Float = 0f, val installed: Boolean = false,
     val running: Boolean = false, val busy: Boolean = false, val logs: List<String> = emptyList(),
     val error: String? = null, val heapMb: Int = 512,
+    val workspaceName: String? = null, val workspaceStatus: String = "未选择共享文件夹",
 )
 
 class RuntimeManager private constructor(context: Context) {
@@ -36,8 +38,12 @@ class RuntimeManager private constructor(context: Context) {
     private val cache = File(root, "downloads").apply { mkdirs() }
     private val marker = File(root, "installed-v1")
     private val preferences = app.getSharedPreferences("runtime", Context.MODE_PRIVATE)
+    private val workspace = WorkspaceMirror(app)
     private val mutable = MutableStateFlow(RuntimeState(installed = marker.isFile,
-        phase = if (marker.isFile) "已安装，未启动" else "尚未安装", heapMb = preferences.getInt("heapMb", 512).coerceIn(128, 2048)))
+        phase = if (marker.isFile) "已安装，未启动" else "尚未安装",
+        heapMb = preferences.getInt("heapMb", 512).coerceIn(128, 2048),
+        workspaceName = workspace.displayName(),
+        workspaceStatus = if (workspace.displayName() == null) "未选择共享文件夹" else "已授权，停止后同步文件"))
     val state: StateFlow<RuntimeState> = mutable
     private val operations = Mutex()
     private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
@@ -53,6 +59,69 @@ class RuntimeManager private constructor(context: Context) {
         require(mb in 128..2048)
         preferences.edit().putInt("heapMb", mb).apply()
         mutable.update { it.copy(heapMb = mb) }
+    }
+
+    fun workspaceTreeUri(): Uri? = workspace.selectedTree()
+
+    suspend fun setWorkspaceTree(uri: Uri?) = withContext(Dispatchers.IO) {
+        operations.withLock {
+            check(bot == null && !mutable.value.busy) { "运行或同步期间不能更改共享文件夹" }
+            workspace.selectTree(uri)
+            val name = workspace.displayName()
+            mutable.update { it.copy(workspaceName = name, workspaceStatus = if (name == null) "未选择共享文件夹" else "已授权，启动前导入、停止后导出", error = null) }
+            log(if (name == null) "已移除共享工作区授权" else "已选择共享工作区：$name")
+        }
+    }
+
+    fun reportWorkspaceError(message: String) {
+        mutable.update { it.copy(error = message, workspaceStatus = "文件夹授权失败") }
+        log("共享工作区授权失败：$message")
+    }
+
+    suspend fun syncWorkspace() = withContext(Dispatchers.IO) {
+        if (!operations.tryLock()) return@withContext
+        try {
+            check(bot == null) { "请先停止机器人再同步工作区" }
+            check(workspace.selectedTree() != null) { "请先选择共享文件夹" }
+            mutable.update { it.copy(busy = true, error = null, workspaceStatus = "正在双向同步") }
+            val directory = File(guest, "root/jiuli")
+            workspace.importInto(directory) { message -> mutable.update { it.copy(workspaceStatus = message) }; log(message) }
+            workspace.exportFrom(directory) { message -> mutable.update { it.copy(workspaceStatus = message) }; log(message) }
+            mutable.update { it.copy(workspaceStatus = "同步完成 · ${workspace.displayName()}") }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: Exception) {
+            mutable.update { it.copy(error = e.message ?: "共享文件夹同步失败", workspaceStatus = "同步失败") }
+            log("共享工作区同步失败：${e.message}")
+        } finally {
+            mutable.update { it.copy(busy = false) }
+            operations.unlock()
+        }
+    }
+
+    private suspend fun importWorkspace() {
+        if (workspace.selectedTree() == null) return
+        val directory = File(guest, "root/jiuli")
+        workspace.importInto(directory) { message -> mutable.update { it.copy(workspaceStatus = message) }; log(message) }
+        mutable.update { it.copy(workspaceStatus = "已导入共享文件 · ${workspace.displayName()}") }
+    }
+
+    private suspend fun exportWorkspace() {
+        if (workspace.selectedTree() == null) return
+        val directory = File(guest, "root/jiuli")
+        workspace.exportFrom(directory) { message -> mutable.update { it.copy(workspaceStatus = message) }; log(message) }
+        mutable.update { it.copy(workspaceStatus = "已导出共享文件 · ${workspace.displayName()}") }
+    }
+
+    private suspend fun exportWorkspaceSafely(prefix: String) {
+        try {
+            exportWorkspace()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            mutable.update { it.copy(workspaceStatus = "导出失败", error = failure.message) }
+            log("$prefix：${failure.message}")
+        }
     }
 
     fun clearLogs() { mutable.update { it.copy(logs = emptyList()) } }
@@ -124,11 +193,13 @@ class RuntimeManager private constructor(context: Context) {
                 pnpm --version
             """.trimIndent(), 2400)
             currentCoroutineContext().ensureActive()
+            importWorkspace()
             File(root, "installed-v1.tmp").apply { writeText("1\n"); check(renameTo(marker)) }
             mutable.update { it.copy(installed = true, progress = 1f, phase = "安装完成", error = null) }
+            exportWorkspaceSafely("运行环境已安装，但共享文件夹导出失败")
             log("已安装。请在协议端完成账号登录，再到消息页添加连接。")
         } catch (e: CancellationException) {
-            mutable.update { it.copy(phase = "安装已取消", error = "可重新点击安装继续，已有框架数据不会被删除") }
+            mutable.update { it.copy(busy = false, phase = "安装已取消", error = "可重新点击安装继续，已有框架数据不会被删除") }
             log("安装已取消"); throw e
         } catch (e: Exception) {
             mutable.update { it.copy(phase = "安装失败", error = e.message ?: "未知错误") }; log("安装失败：${e.message}")
@@ -151,7 +222,9 @@ class RuntimeManager private constructor(context: Context) {
             if (bot != null) return@withContext
             try {
                 check(marker.isFile) { "请先安装运行环境" }; verifyNative()
-                mutable.update { it.copy(busy = true, error = null, phase = "正在启动") }
+                mutable.update { it.copy(busy = workspace.selectedTree() != null, error = null, phase = "正在导入共享工作区") }
+                importWorkspace()
+                mutable.update { it.copy(busy = true, phase = "正在启动机器人") }
                 val heap = mutable.value.heapMb
                 val process = guestProcess("""
                     redis-server --bind 127.0.0.1 --port 6379 --save '' --appendonly no &
@@ -164,6 +237,9 @@ class RuntimeManager private constructor(context: Context) {
                 bot = process
                 mutable.update { it.copy(running = true, busy = false, phase = "进程运行中") }
                 log("JiuLi 进程已启动，账号是否在线以协议连接和日志为准。")
+            } catch (cancelled: CancellationException) {
+                mutable.update { it.copy(busy = false, running = bot != null, phase = if (bot != null) "进程运行中" else "启动已取消") }
+                throw cancelled
             } catch (e: Exception) {
                 mutable.update { it.copy(busy = false, running = false, phase = "启动失败", error = e.message) }; log("启动失败：${e.message}")
             }
@@ -172,10 +248,14 @@ class RuntimeManager private constructor(context: Context) {
         try {
             owned.inputStream.bufferedReader().useLines { lines -> lines.forEach(::log) }
             val exit = owned.waitFor()
-            if (bot === owned) {
-                bot = null
-                mutable.update { it.copy(running = false, phase = "进程已退出（$exit）") }
-                log("进程退出，退出码 $exit")
+            operations.withLock {
+                if (bot === owned) {
+                    bot = null
+                    mutable.update { it.copy(running = false, busy = true, phase = "正在保存共享工作区") }
+                    log("进程退出，退出码 $exit")
+                    exportWorkspaceSafely("JiuLi 进程退出后的共享工作区导出失败")
+                    mutable.update { it.copy(busy = false, phase = "进程已退出（$exit）") }
+                }
             }
         } finally { terminate(owned) }
     }
@@ -184,7 +264,10 @@ class RuntimeManager private constructor(context: Context) {
         operations.withLock {
             val owned = bot ?: return@withLock
             bot = null; terminate(owned)
-            mutable.update { it.copy(running = false, phase = "已停止", busy = false) }; log("已停止 JiuLi 及其子进程")
+            mutable.update { it.copy(running = false, busy = true, phase = "正在保存共享工作区") }
+            log("已停止 JiuLi 及其子进程")
+            exportWorkspaceSafely("机器人已停止，但共享工作区导出失败")
+            mutable.update { it.copy(running = false, phase = "已停止", busy = false) }
         }
     }
 
@@ -196,6 +279,10 @@ class RuntimeManager private constructor(context: Context) {
             mutable.update { it.copy(busy = true, error = null) }
             log("执行用户终端命令")
             runGuest("cd /root/jiuli\n$command", 180)
+            exportWorkspace()
+        } catch (cancelled: CancellationException) {
+            mutable.update { it.copy(phase = "命令已取消", busy = false) }
+            throw cancelled
         } catch (e: Exception) {
             mutable.update { it.copy(error = e.message) }; log("命令执行失败：${e.message}")
         } finally { task = null; mutable.update { it.copy(busy = false) }; operations.unlock() }

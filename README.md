@@ -4,7 +4,8 @@ JiuLi 框架的 Kotlin 与 Jetpack Compose 原生 Android 控制台首版。
 
 ## 功能
 
-- 仪表盘显示本机运行环境、进程状态和安装进度，可启动、停止或重启 JiuLi。
+- 仪表盘、消息、环境和设置采用 Jetpack Compose 原生布局；主页面切换带方向感淡入/滑动过渡，状态卡片和安装进度平滑动画。
+- 设置页可通过 Android 系统文件夹选择器授权共享工作区，在其中镜像 JiuLi 的 `config`、`data`、`plugins`，便于文件管理器浏览或离线编辑。
 - 环境页由用户显式安装 Ubuntu、Node.js、pnpm 和 JiuLi `release` 分支，显示阶段进度、终端输出并支持取消；终端命令需用户确认。
 - 消息页提供统一会话与消息模型，支持 OneBot 11 HTTP API + 事件 WebSocket，以及 icqq-web 面板 API + WebSocket；NapCatQQ 使用 OneBot 11 接口。
 - 访问令牌通过 Android Keystore AES-GCM 加密保存；公网连接仅接受 HTTPS/WSS，局域网明文连接需用户明确开启。
@@ -20,7 +21,7 @@ JiuLi 框架的 Kotlin 与 Jetpack Compose 原生 Android 控制台首版。
 ./gradlew :app:testDebugUnitTest :app:assembleDebugAndroidTest :app:assembleDebug :app:lintDebug
 ```
 
-在已启动的 Android 模拟器上安装 `app-debug.apk` 与 `app-debug-androidTest.apk` 后，可运行本地 AES-GCM/SQLite 持久化、账号隔离、重复消息去重、清理和密文篡改验证：
+在已启动的 Android 模拟器上安装 `app-debug.apk` 与 `app-debug-androidTest.apk` 后，可运行工作区路径边界/符号链接拒绝以及 AES-GCM/SQLite 持久化、账号隔离、重复消息去重、清理和密文篡改验证：
 
 ```bash
 adb shell am instrument -w -r com.hlz7.jiuli.test/com.hlz7.jiuli.protocol.MessageHistoryStoreInstrumentation
@@ -36,7 +37,7 @@ adb shell am instrument -w -r com.hlz7.jiuli.test/com.hlz7.jiuli.protocol.Messag
 python scripts/prepare_runtime.py --ndk <Android NDK 路径>
 ```
 
-脚本解出校验通过的 Termux 包，构建进程托管器并生成 ABI 原生资产与 APK 内 SHA-256 清单。安装时会再次校验这些资产；Ubuntu 解包限制条目数、大小和目标路径，并在暂存目录完成后切换。运行时数据保存在应用私有目录；重试安装不会主动删除已有 `config`、`data` 或日志。
+脚本解出校验通过的 Termux 包，构建进程托管器并生成 ABI 原生资产与 APK 内 SHA-256 清单。安装时会再次校验这些资产；Ubuntu 解包限制条目数、大小和目标路径，并在暂存目录完成后切换。运行时 Linux rootfs 仍保存在应用私有目录（SAF 文件夹不能作为可靠的 POSIX rootfs 挂载）。选定共享文件夹后，应用会在其下建立 `JiuLi/config`、`JiuLi/data`、`JiuLi/plugins`：安装成功后导出初始文件，启动前导入共享副本，机器人停止或退出后导出更新；启动前会把共享文件安全暂存后导入；本地同名文件先备份，再替换，导入失败会回滚，且不会通过符号链接写出私有目录。运行期间不是实时挂载。请先停止机器人，再通过文件管理器编辑共享文件；下次启动前会导入更改。运行期间修改共享文件可能被停止时的导出覆盖。同步采用不删除多余文件的合并策略。导出同名但内容变化的文件时先暂存新内容、将旧文件改名备份后再替换。若系统文件提供方不支持安全重命名，应用会保留旧文件并报告失败，不会直接截断覆盖。单文件上限 512 MiB、每次单向导入或导出上限 2 GiB、最多 100000 项、目录深度最多 64 层；符号链接会跳过或拒绝。共享文件夹中的配置和插件数据是明文，请选择可信目录。重试安装不会主动删除已有 `config`、`data` 或日志。
 
 ## 支持范围
 

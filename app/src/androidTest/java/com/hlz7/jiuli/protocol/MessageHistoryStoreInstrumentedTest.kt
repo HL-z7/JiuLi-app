@@ -4,9 +4,12 @@ import android.app.Activity
 import android.app.Instrumentation
 import android.database.sqlite.SQLiteDatabase
 import android.os.Bundle
+import android.system.Os
 import android.util.Base64
 import android.util.Log
+import com.hlz7.jiuli.runtime.WorkspaceMirror
 import java.io.File
+import java.nio.file.Files
 
 class MessageHistoryStoreInstrumentation : Instrumentation() {
     override fun onCreate(arguments: Bundle?) {
@@ -19,14 +22,43 @@ class MessageHistoryStoreInstrumentation : Instrumentation() {
         Log.i("JiuLiHistoryTest", "instrumentation started")
         val results = Bundle()
         try {
+            Log.i("JiuLiHistoryTest", "private workspace path verification started")
+            verifyWorkspacePaths(targetContext)
+            Log.i("JiuLiHistoryTest", "private workspace path verification passed")
             Log.i("JiuLiHistoryTest", "store verification started")
             verifyStore(targetContext)
             Log.i("JiuLiHistoryTest", "store verification passed")
-            results.putString("result", "AES-GCM SQLite persistence, isolation, dedupe, clear, tamper checks passed")
+            results.putString("result", "Workspace path containment, symlink rejection, AES-GCM SQLite persistence, isolation, dedupe, clear, tamper checks passed")
             finish(Activity.RESULT_OK, results)
         } catch (failure: Throwable) {
             results.putString("error", failure.stackTraceToString().take(8000))
             finish(Activity.RESULT_CANCELED, results)
+        }
+    }
+
+    private fun verifyWorkspacePaths(context: android.content.Context) {
+        val nonce = System.nanoTime()
+        val anchor = File(context.filesDir, "workspace-path-test-$nonce")
+        val outside = File(anchor.parentFile, "workspace-path-outside-$nonce")
+        check(anchor.mkdir()) { "Could not create private test anchor" }
+        val link = File(anchor, "linked")
+        try {
+            val nested = WorkspaceMirror.safePrivateDirectory(anchor, File(anchor, "config/nested"))
+            check(nested.isDirectory) { "Nested private directory should be created" }
+            check(runCatching { WorkspaceMirror.safePrivateDirectory(anchor, outside) }.isFailure) {
+                "Private directory helper must reject sibling paths"
+            }
+            check(!outside.exists()) { "Rejected sibling path must not be created" }
+            Os.symlink(outside.absolutePath, link.absolutePath)
+            check(Files.isSymbolicLink(link.toPath())) { "Test symlink was not created" }
+            check(runCatching { WorkspaceMirror.safePrivateDirectory(anchor, File(link, "escape")) }.isFailure) {
+                "Private directory helper must reject symlink traversal"
+            }
+            check(!outside.exists()) { "Symlink target must not be created" }
+        } finally {
+            if (Files.isSymbolicLink(link.toPath())) Files.deleteIfExists(link.toPath())
+            anchor.deleteRecursively()
+            outside.deleteRecursively()
         }
     }
 
