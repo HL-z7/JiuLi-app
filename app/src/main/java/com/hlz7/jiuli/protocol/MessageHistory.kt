@@ -65,7 +65,7 @@ internal fun mergeSessions(first: List<ChatSession>, second: List<ChatSession>):
         val title = session.title.takeUnless { it.isBlank() || it == session.id.substringAfter(':') }
             ?: previous?.title ?: session.title
         val newest = if (previous == null || session.updatedAt >= previous.updatedAt) session else previous
-        sessions[session.id] = newest.copy(title = title)
+        sessions[session.id] = newest.copy(title = title, avatar = session.avatar.ifBlank { previous?.avatar.orEmpty() })
     }
     return sessions.values.sortedWith(compareByDescending<ChatSession> { it.updatedAt }.thenBy { it.id })
 }

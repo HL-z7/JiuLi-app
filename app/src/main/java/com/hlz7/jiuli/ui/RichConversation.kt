@@ -67,6 +67,7 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
     var notice by remember { mutableStateOf<String?>(null) }
     var inspection by remember { mutableStateOf<String?>(null) }
     var tools by remember { mutableStateOf<Int?>(null) }
+    var profileTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     var selectingImageFor by remember { mutableStateOf<Pair<String?, String>?>(null) }
     val list = rememberLazyListState()
     var firstScroll by remember(openId) { mutableStateOf(true) }
@@ -121,6 +122,9 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回会话列表") }
+                if (session != null) QqAvatar(session.id.substringAfter(':'), session.title, config,
+                    group = session.isGroup, provided = session.avatar, online = online, modifier = Modifier.size(34.dp),
+                    click = { if (session.isGroup) members = true else profileTarget = session.id.substringAfter(':') to session.title })
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(session?.title ?: "正在打开会话…", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(if (online) "${if (session?.isGroup == true) "群聊" else "私聊"} · ${state.status}" else "离线缓存 · 只读",
@@ -151,52 +155,23 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
         if (messages.isEmpty()) EmptyPanel(Icons.Rounded.ChatBubbleOutline, if (session == null) "正在读取消息" else "从第一句开始",
             if (online) "接收和发送的消息会显示在这里。" else "连接协议端后可以收发消息。", modifier = Modifier.weight(1f))
-        else LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(13.dp)) {
+        else LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
             itemsIndexed(messages, key = { _, row -> MessageIdentity.messageKey(row) }) { index, message ->
                 val key = MessageIdentity.messageKey(message)
-                val raw = remember(message.rawJson) { runCatching { JSONObject(message.rawJson) }.getOrNull() }
-                Column(Modifier.animateItem(fadeInSpec = tween(motionDuration(160)), placementSpec = tween(motionDuration(240)),
-                    fadeOutSpec = tween(motionDuration(120)))) {
-                    if (index == 0 || formatTime(messages[index - 1].timestamp, "yyyy-MM-dd") != formatTime(message.timestamp, "yyyy-MM-dd")) {
-                        Text(formatTime(message.timestamp, "MM月dd日"), Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    if (raw?.optBoolean("_app_notice") == true || raw?.optBoolean("is_notice") == true) {
-                        Text(message.text, Modifier.fillMaxWidth().padding(8.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    } else Row(Modifier.fillMaxWidth(), horizontalArrangement = if (message.isOutgoing) Arrangement.End else Arrangement.Start,
-                        verticalAlignment = Alignment.Top) {
-                        if (selected.isNotEmpty()) Checkbox(key in selected, {
-                            selected = if (key in selected) selected - key else (selected + key).take(20)
-                        })
-                        if (!message.isOutgoing) ChatAvatar(message.senderName.ifBlank { message.senderId })
-                        Spacer(Modifier.width(7.dp))
-                        Column(Modifier.widthIn(max = 280.dp).weight(1f, fill = false),
-                            horizontalAlignment = if (message.isOutgoing) Alignment.End else Alignment.Start,
-                            verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            if (session?.isGroup == true && !message.isOutgoing) Text(message.senderName.ifBlank { message.senderId },
-                                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Surface(color = if (key in selected) MaterialTheme.colorScheme.secondaryContainer
-                                else if (message.isOutgoing) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f)
-                                else MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                                shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp,
-                                    bottomStart = if (message.isOutgoing) 18.dp else 5.dp, bottomEnd = if (message.isOutgoing) 5.dp else 18.dp),
-                                modifier = Modifier.combinedClickable(onClick = {
-                                    if (selected.isNotEmpty()) selected = if (key in selected) selected - key else (selected + key).take(20)
-                                }, onLongClick = { messageMenu = message })) {
-                                Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    RichMessageContent(message, config, controller, online)
-                                }
-                            }
-                            Text(formatTime(message.timestamp) + if (message.isOutgoing) " · 已发送" else "",
-                                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Spacer(Modifier.width(7.dp))
-                        if (message.isOutgoing) ChatAvatar("我")
-                    }
-                }
+                val toggle = { selected = if (key in selected) selected - key else (selected + key).take(20) }
+                ConversationMessageRow(message, messages.getOrNull(index - 1), messages, config, session, controller, online,
+                    selected.isNotEmpty(), key in selected, toggle, { messageMenu = message }, {
+                        replyId = message.id; replyLabel = "${message.senderName}：${message.text.take(100)}"
+                    }, { profileTarget = message.senderId to message.senderName }, {
+                        extras = extras + MessageContent.segment("at", "qq", message.senderId).apply {
+                            getJSONObject("data").put("_app_name", message.senderName)
+                        }.toString()
+                    }, { id ->
+                        val destination = messages.indexOfFirst { it.id == id }
+                        if (destination >= 0) scope.launch { list.animateScrollToItem(destination) }
+                        else notice = "被引用的消息未在当前记录中，可尝试刷新历史"
+                    }, Modifier.animateItem(fadeInSpec = tween(motionDuration(140)), placementSpec = tween(motionDuration(180))))
             }
         }
         Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f), shadowElevation = 3.dp) {
@@ -232,7 +207,7 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
                         horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         IconButton(onClick = { attachMenu = true }, enabled = online) { Icon(Icons.Rounded.AddCircleOutline, "附件与聊天工具") }
                         OutlinedTextField(draft, { draft = it }, Modifier.weight(1f), enabled = online, maxLines = 6,
-                            placeholder = { Text(if (online) "说点什么…" else "连接协议后可发送") }, shape = RoundedCornerShape(22.dp))
+                            placeholder = { Text(if (online) "说点什么…" else "连接协议后可发送") }, shape = RoundedCornerShape(14.dp))
                         IconButton(onClick = { stickers = true }) { Icon(Icons.Rounded.AddReaction, "表情库") }
                         FilledIconButton(onClick = { send() }, enabled = online && !state.sending &&
                             (draft.isNotBlank() || attachments.isNotEmpty() || extras.isNotEmpty()), modifier = Modifier.size(48.dp)) {
@@ -285,6 +260,20 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
                     context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("消息", message.text.take(120_000)))
                     messageMenu = null
                 }) { Text("复制消息") }
+                TextButton(onClick = {
+                    messageMenu = null
+                    val profile = state.historyProfileKey
+                    scope.launch {
+                        try {
+                            val content = JSONArray()
+                            MessageContent.parts(message).filter { it.type != "reply" }.forEach { part ->
+                                content.put(if (part.type == "image" && part.value("_app_local").isNotBlank()) media.imageSegment(part.value("_app_local"))
+                                    else JSONObject().put("type", part.type).put("data", part.data))
+                            }
+                            if (controller.sendSegments(content, session, profile)) notice = "已加一复读"
+                        } catch (failure: Exception) { error = failure.message }
+                    }
+                }, enabled = online && !state.sending) { Text("加一 / 复读这条消息") }
                 TextButton(onClick = { selected = listOf(MessageIdentity.messageKey(message)); messageMenu = null }, enabled = online) { Text("多选与合并转发") }
                 if (message.isOutgoing) TextButton(onClick = {
                     messageMenu = null
@@ -299,6 +288,12 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
             extras = extras + MessageContent.segment("at", "qq", id).apply { getJSONObject("data").put("_app_name", name) }.toString()
             members = false
         })
+    profileTarget?.let { (id, name) ->
+        UserProfileDialog(id, name, config, session, controller, state.historyProfileKey, { profileTarget = null },
+            if (session?.isGroup == true && online) ({
+                extras = extras + MessageContent.segment("at", "qq", id).apply { getJSONObject("data").put("_app_name", name) }.toString()
+            }) else null)
+    }
     if (tools != null && session != null) ConversationTools(session, config, state.historyProfileKey, messages,
         controller, online, tools!!, { tools = null }) { row ->
         tools = null
@@ -344,13 +339,6 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
         AlertDialog(onDismissRequest = { inspection = null }, title = { Text("会话与消息信息") }, text = {
             LazyColumn { item { SelectionContainer { Text(value.take(120_000), style = MaterialTheme.typography.bodySmall) } } }
         }, confirmButton = { TextButton(onClick = { inspection = null }) { Text("关闭") } })
-    }
-}
-
-@Composable
-private fun ChatAvatar(name: String) {
-    Surface(Modifier.size(33.dp), shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
-        Box(contentAlignment = Alignment.Center) { Text(name.firstOrNull()?.toString() ?: "?", style = MaterialTheme.typography.labelMedium) }
     }
 }
 

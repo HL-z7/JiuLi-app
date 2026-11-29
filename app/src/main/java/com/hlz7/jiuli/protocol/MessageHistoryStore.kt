@@ -191,12 +191,13 @@ class MessageHistoryStore(context: Context, databaseName: String = "message_hist
             val obj = JSONObject(MessageCipher.decrypt(profile, sessionKey, "session", row.getString(0)))
             val id = obj.getString("sessionId")
             check(id.matches(SESSION_ID) && MessageIdentity.sessionKey(id) == sessionKey) { "本地会话身份校验失败" }
-            ChatSession(id, obj.getString("title"), obj.getBoolean("isGroup"), updatedAt = row.getLong(1))
+            ChatSession(id, obj.getString("title"), obj.getBoolean("isGroup"), updatedAt = row.getLong(1), avatar = obj.optString("avatar"))
         }
 
     private fun writeSession(db: SQLiteDatabase, profile: String, session: ChatSession) {
         val key = MessageIdentity.sessionKey(session.id)
-        val plain = JSONObject().put("sessionId", session.id).put("title", session.title.take(512)).put("isGroup", session.isGroup).toString()
+        val plain = JSONObject().put("sessionId", session.id).put("title", session.title.take(512))
+            .put("isGroup", session.isGroup).put("avatar", session.avatar.take(4096)).toString()
         db.insertOrThrow("sessions", null, ContentValues().apply {
             put("profile_key", profile); put("session_key", key); put("updated_at", session.updatedAt)
             put("payload", MessageCipher.encrypt(profile, key, "session", plain))

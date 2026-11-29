@@ -13,14 +13,20 @@ import java.nio.file.Files
 
 class MessageHistoryStoreInstrumentation : Instrumentation() {
     private var features = false
+    private var livePanel = false
+    private var editorPreview = false
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         features = arguments?.getString("features") == "true"
+        livePanel = arguments?.getString("livePanel") == "true"
+        editorPreview = arguments?.getString("editorPreview") == "true"
         Log.i("JiuLiHistoryTest", "instrumentation created")
         start()
     }
 
     override fun onStart() {
+        if (editorPreview) { com.hlz7.jiuli.EditorPreviewChecks(this).run(); return }
+        if (livePanel) { com.hlz7.jiuli.LivePanelChecks(this).run(); return }
         if (features) { com.hlz7.jiuli.FeatureChecks(this).run(); return }
         Log.i("JiuLiHistoryTest", "instrumentation started")
         val results = Bundle()

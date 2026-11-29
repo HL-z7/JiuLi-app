@@ -64,7 +64,8 @@ class ChatMedia private constructor(context: Context) {
         }
     }
 
-    suspend fun load(part: MessagePart, config: ProtocolConfig, image: Boolean = true, cacheOnly: Boolean = false): File = withContext(Dispatchers.IO) {
+    suspend fun load(part: MessagePart, config: ProtocolConfig, image: Boolean = true, cacheOnly: Boolean = false,
+                     directImage: Boolean = false): File = withContext(Dispatchers.IO) {
         val localKey = part.value("_app_local")
         if (localKey.isNotBlank()) {
             val file = local(localKey)
@@ -78,7 +79,7 @@ class ChatMedia private constructor(context: Context) {
             val mime = validateImage(bytes)
             return@withContext File(cache, digest(bytes) + "." + extension(mime)).apply { if (!exists()) writeBytes(bytes) }
         }
-        var url: String = mediaUrl(value, config, image)
+        var url: String = mediaUrl(value, config, image && !directImage)
         require(url.startsWith("https://") || url.startsWith("http://")) { "协议端没有提供可访问的媒体地址" }
         if (url.startsWith("http://") && !sameOrigin(url, config.baseUrl)) url = url.replaceFirst("http://", "https://")
         val key = digest((MessageIdentity.profileKey(config) + url).toByteArray())

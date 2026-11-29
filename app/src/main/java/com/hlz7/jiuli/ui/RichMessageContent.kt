@@ -38,8 +38,8 @@ import java.io.File
 
 @Composable
 internal fun RichMessageContent(message: MessageEnvelope, config: ProtocolConfig?, controller: ProtocolController,
-                                online: Boolean, depth: Int = 0) {
-    val parts = remember(message.rawJson, message.text) { MessageContent.parts(message) }
+                                online: Boolean, depth: Int = 0, hideReply: Boolean = false) {
+    val parts = remember(message.rawJson, message.text, hideReply) { MessageContent.parts(message).filter { !hideReply || it.type != "reply" } }
     var inspected by remember { mutableStateOf<String?>(null) }
     var forward by remember { mutableStateOf<MessagePart?>(null) }
     var localForward by remember { mutableStateOf<JSONArray?>(null) }

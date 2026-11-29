@@ -2,7 +2,8 @@ package com.hlz7.jiuli.protocol
 
 import kotlinx.coroutines.flow.StateFlow
 
-data class ChatSession(val id: String, val title: String, val isGroup: Boolean, val lastMessage: String = "", val updatedAt: Long = 0)
+data class ChatSession(val id: String, val title: String, val isGroup: Boolean, val lastMessage: String = "",
+    val updatedAt: Long = 0, val avatar: String = "")
 data class MessageEnvelope(val id: String, val sessionId: String, val senderId: String, val senderName: String,
     val text: String, val isOutgoing: Boolean, val timestamp: Long, val rawJson: String = "")
 enum class ProtocolKind(val label: String) { ONEBOT_V11("OneBot 11"), NAPCAT("NapCatQQ"), ICQQ_WEB("icqq-web") }

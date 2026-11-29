@@ -350,12 +350,12 @@ class OneBotV11Adapter : BaseProtocolAdapter() {
             for (i in 0 until groupArray.length()) {
                 val x = groupArray.optJSONObject(i) ?: continue
                 val id = x.optString("group_id")
-                if (id.isNotBlank()) values += ChatSession("group:$id", x.optString("group_name").ifBlank { id }, true)
+                if (id.isNotBlank()) values += ChatSession("group:$id", x.optString("group_name").ifBlank { id }, true, avatar = x.optString("avatar"))
             }
             for (i in 0 until friendArray.length()) {
                 val x = friendArray.optJSONObject(i) ?: continue
                 val id = x.optString("user_id")
-                if (id.isNotBlank()) values += ChatSession("private:$id", x.optString("remark").ifBlank { x.optString("nickname").ifBlank { id } }, false)
+                if (id.isNotBlank()) values += ChatSession("private:$id", x.optString("remark").ifBlank { x.optString("nickname").ifBlank { id } }, false, avatar = x.optString("avatar"))
             }
             values
         }
@@ -365,6 +365,7 @@ class OneBotV11Adapter : BaseProtocolAdapter() {
 class IcqqWebAdapter : BaseProtocolAdapter() {
     override val name = "icqq-web"
     private var selfId = ""
+    @Volatile private var selfAvatar = ""
 
     private fun watch(webSocket: WebSocket, session: ChatSession?) {
         webSocket.send(JSONObject().put("type", "watch").put("selfId", selfId).toString())
@@ -378,6 +379,7 @@ class IcqqWebAdapter : BaseProtocolAdapter() {
     override suspend fun connect(config: ProtocolConfig, onMessage: (MessageEnvelope) -> Unit) {
         ProtocolSecurity.validate(config)
         selfId = config.selfId
+        selfAvatar = ""
         val generation = activate(config, onMessage)
         selectedSession = null
         val wsUrl = config.eventWebSocketUrl.ifBlank { config.baseUrl.trimEnd('/') + "-ws" }
@@ -446,7 +448,7 @@ class IcqqWebAdapter : BaseProtocolAdapter() {
             .mapCatching { result ->
                 check(result.optBoolean("success", result.optBoolean("ok"))) { result.optString("error").ifBlank { "icqq-web 消息发送失败" } }
                 MessageEnvelope(result.optString("message_id"), session.id, selfId, "我", MessageContent.summary(segments), true,
-                    System.currentTimeMillis(), JSONObject().put("message", MessageContent.historySegments(segments)).toString())
+                    System.currentTimeMillis(), JSONObject().put("message", MessageContent.historySegments(segments)).put("avatar", selfAvatar).toString())
             }
     }
 
@@ -540,10 +542,19 @@ class IcqqWebAdapter : BaseProtocolAdapter() {
                 val id = array.optJSONObject(i)?.optString("self_id")?.ifBlank { array.optJSONObject(i)?.optString("uin") }.orEmpty()
                 if (id != selfId) continue
                 found = true
+                if (this.config === cfg) selfAvatar = array.optJSONObject(i)?.optString("avatar").orEmpty()
                 val groups = httpJson("$base/api/bot/$selfId/groups", cfg.accessToken).getOrThrow().optJSONArray("groups") ?: JSONArray()
                 val chats = httpJson("$base/api/bot/$selfId/private-chats", cfg.accessToken).getOrThrow().optJSONArray("chats") ?: JSONArray()
-                for (j in 0 until groups.length()) groups.optJSONObject(j)?.let { g -> val gid = g.optString("group_id"); if (gid.isNotBlank()) values += ChatSession("group:$gid", g.optString("group_name").ifBlank { gid }, true) }
-                for (j in 0 until chats.length()) chats.optJSONObject(j)?.let { c -> val uid = c.optString("user_id"); if (uid.isNotBlank()) values += ChatSession("private:$uid", c.optString("nickname").ifBlank { uid }, false) }
+                for (j in 0 until groups.length()) groups.optJSONObject(j)?.let { g ->
+                    val gid = g.optString("group_id")
+                    if (gid.isNotBlank()) values += ChatSession("group:$gid", g.optString("group_name").ifBlank { gid }, true,
+                        g.optJSONObject("lastMessage")?.optString("text").orEmpty(), normalizedTime(g.optLong("lastTime")), g.optString("avatar"))
+                }
+                for (j in 0 until chats.length()) chats.optJSONObject(j)?.let { c ->
+                    val uid = c.optString("user_id")
+                    if (uid.isNotBlank()) values += ChatSession("private:$uid", c.optString("nickname").ifBlank { uid }, false,
+                        c.optJSONObject("lastMessage")?.optString("text").orEmpty(), normalizedTime(c.optLong("lastTime")), c.optString("avatar"))
+                }
             }
             check(found) { "协议端没有找到机器人 $selfId，请核对账号或在账号管理中查看实际在线账号" }
             values

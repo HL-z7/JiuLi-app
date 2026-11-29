@@ -8,6 +8,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -280,9 +281,18 @@ private fun LogConsole(logs: List<String>, onClear: () -> Unit, processRunning: 
         sent?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary) }
         Row(Modifier.fillMaxWidth().imePadding().padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(input, { input = it }, Modifier.weight(1f), enabled = processRunning, maxLines = 3,
-                placeholder = { Text(if (processRunning) "框架指令，例如 #状态（非 Shell）" else "框架运行后可输入") },
-                textStyle = MaterialTheme.typography.bodySmall)
+            Surface(Modifier.weight(1f), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer,
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                BasicTextField(input, { input = it }, Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 12.dp, vertical = 12.dp),
+                    enabled = processRunning, singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                    decorationBox = { field -> Box {
+                        if (input.isEmpty()) Text(if (processRunning) "框架指令，例如 #状态" else "启动框架后可输入",
+                            style = MaterialTheme.typography.bodySmall, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        field()
+                    } })
+            }
             FilledIconButton(onClick = {
                 val value = input
                 scope.launch {

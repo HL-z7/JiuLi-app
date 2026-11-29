@@ -7,6 +7,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -21,14 +22,16 @@ import org.json.JSONObject
 fun HomeScreen(state: RuntimeState, protocols: ProtocolUiState, onStart: () -> Unit, onStop: () -> Unit,
                onInstall: () -> Unit, onEnvironment: () -> Unit, onMessages: () -> Unit, onFiles: () -> Unit,
                onRestart: () -> Unit, onManagement: (ManagementTab) -> Unit, runtime: RuntimeManager) {
-    var source by remember { mutableStateOf(protocols.configs.getOrNull(protocols.activeIndex)?.takeIf { it.kind == ProtocolKind.ICQQ_WEB }) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val dashboardPreferences = remember { context.getSharedPreferences("dashboard", android.content.Context.MODE_PRIVATE) }
+    var sourceKey by rememberSaveable { mutableStateOf(dashboardPreferences.getString("source", "local").orEmpty()) }
+    val source = protocols.configs.firstOrNull { it.kind == ProtocolKind.ICQQ_WEB && MessageIdentity.profileKey(it) == sourceKey }
     var sourceMenu by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
     var info by remember { mutableStateOf<JSONObject?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     var appMemory by remember { mutableLongStateOf(0) }
-    val context = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(source, refresh) {
         loading = true; error = null
         try {
@@ -44,9 +47,14 @@ fun HomeScreen(state: RuntimeState, protocols: ProtocolUiState, onStart: () -> U
                 Box {
                     TextButton(onClick = { sourceMenu = true }) { Text(if (source == null) "本机" else "远程"); Icon(Icons.Rounded.ExpandMore, null) }
                     DropdownMenu(sourceMenu, { sourceMenu = false }) {
-                        DropdownMenuItem(text = { Text("本机 JiuLi") }, onClick = { source = null; sourceMenu = false })
+                        DropdownMenuItem(text = { Text("本机 JiuLi") }, onClick = {
+                            sourceKey = "local"; dashboardPreferences.edit().putString("source", sourceKey).apply(); sourceMenu = false
+                        })
                         protocols.configs.filter { it.kind == ProtocolKind.ICQQ_WEB }.forEach { config ->
-                            DropdownMenuItem(text = { Text("icqq · ${config.selfId}") }, onClick = { source = config; sourceMenu = false })
+                            DropdownMenuItem(text = { Text("icqq · ${config.selfId}") }, onClick = {
+                                sourceKey = MessageIdentity.profileKey(config)
+                                dashboardPreferences.edit().putString("source", sourceKey).apply(); sourceMenu = false
+                            })
                         }
                     }
                 }
@@ -55,6 +63,7 @@ fun HomeScreen(state: RuntimeState, protocols: ProtocolUiState, onStart: () -> U
         }
         if (loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         error?.let { text -> item { ErrorNotice(text) } }
+        if (source == null) state.error?.let { text -> item { ErrorNotice(text) } }
         item {
             Panel {
                 Row(verticalAlignment = Alignment.CenterVertically) {

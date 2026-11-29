@@ -3,6 +3,9 @@ package com.hlz7.jiuli.ui
 import android.os.Handler
 import android.os.Looper
 import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -51,26 +54,42 @@ fun TerminalScreen(modifier: Modifier = Modifier) {
     var record by remember { mutableStateOf<TerminalRecord?>(null) }
     var commands by remember { mutableStateOf<List<String>>(emptyList()) }
     var commandIndex by remember { mutableIntStateOf(0) }
+    var web by remember { mutableStateOf<WebView?>(null) }
+    var selecting by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    var pluginManager by remember { mutableStateOf(false) }
+    LaunchedEffect(state.opening, state.running) { if (state.running && !state.opening) error = null }
+    LaunchedEffect(dark) { selecting = false }
     fun write(text: String): Boolean {
         return try { terminal.write(text); error = null; true } catch (failure: Exception) { error = failure.message; false }
     }
     Column(modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            StatusPill(if (state.closing) "保存与同步中" else if (state.running) "PTY 已连接" else "会话已停止", active = state.running)
+            StatusPill(if (state.closing) "保存与同步中" else if (state.opening) "准备会话中" else if (state.running) "PTY 已连接" else "会话已停止", active = state.running)
             Spacer(Modifier.weight(1f))
+            IconButton(onClick = { selecting = !selecting; web?.evaluateJavascript("window.JiuLiTerminal?.selectionMode($selecting)", null) }) {
+                Icon(Icons.Rounded.ContentCopy, if (selecting) "返回终端输入" else "选择终端文字")
+            }
             IconButton(onClick = terminal::clear) { Icon(Icons.Rounded.ClearAll, "清空终端显示") }
             IconButton(onClick = { scope.launch {
                 try { records = withContext(Dispatchers.IO) { terminal.history.list() }; historyOpen = true }
                 catch (failure: Exception) { error = failure.message }
             } }) { Icon(Icons.Rounded.History, "终端历史会话") }
             FilledTonalButton(enabled = !state.closing, onClick = {
-                try { if (state.running) terminal.stop() else terminal.start() }
+                try {
+                    error = null
+                    if (state.running) terminal.stop() else {
+                        selecting = false; notice = null
+                        web?.evaluateJavascript("window.JiuLiTerminal?.selectionMode(false)", null)
+                        terminal.start()
+                    }
+                }
                 catch (failure: Exception) { error = failure.message }
             }) { Text(if (state.running) "结束会话" else "新建会话") }
         }
         (error ?: state.error)?.let { ErrorNotice(it, Modifier.padding(horizontal = 14.dp)) }
-        state.notice?.let { Text(it, Modifier.padding(horizontal = 14.dp), style = MaterialTheme.typography.labelSmall) }
+        (notice ?: state.notice)?.let { Text(it, Modifier.padding(horizontal = 14.dp), style = MaterialTheme.typography.labelSmall) }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = { fontSize = (fontSize - 1).coerceAtLeast(8) }) { Text("A−") }
@@ -78,12 +97,25 @@ fun TerminalScreen(modifier: Modifier = Modifier) {
             TextButton(onClick = { fontSize = (fontSize + 1).coerceAtMost(28) }) { Text("A+") }
             TextButton(onClick = { fontSize = defaultSize }) { Text("重置") }
             TextButton(onClick = { scope.launch { RuntimeManager.get(context).syncWorkspace() } }, enabled = !state.running && !state.closing) { Text("同步共享目录") }
+            TextButton(onClick = { selecting = !selecting; web?.evaluateJavascript("window.JiuLiTerminal?.selectionMode($selecting)", null) }) { Text(if (selecting) "返回终端" else "选择复制") }
+            if (selecting) {
+                TextButton(onClick = { web?.evaluateJavascript("window.JiuLiTerminal?.copySelection()", null) }) { Text("复制选中") }
+                TextButton(onClick = { web?.evaluateJavascript("window.JiuLiTerminal?.selectAll()", null) }) { Text("全选") }
+            }
+            TextButton(onClick = { web?.evaluateJavascript("window.JiuLiTerminal?.bottom()", null) }) { Text("回到底部") }
+            TextButton(onClick = { pluginManager = true }) { Text("插件安装与更新") }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            key(dark, fontSize) {
+            key(dark) {
                 AndroidView(factory = {
-                    offlineWeb(it, "terminal", dark, TerminalBridge(terminal, dark, fontSize) { text -> error = text })
-                }, onRelease = { it.removeJavascriptInterface("JiuLi"); it.destroy() },
+                    offlineWeb(it, "terminal", dark, TerminalBridge(terminal, dark, fontSize,
+                        { text -> error = text }, { text -> notice = text }, { text ->
+                            context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("终端选中内容", text.take(200_000)))
+                            notice = "已复制选中的终端内容"
+                        })).also { web = it; it.tag = fontSize }
+                }, update = {
+                    if (it.tag != fontSize) { it.tag = fontSize; it.evaluateJavascript("window.JiuLiTerminal?.setFontSize($fontSize)", null) }
+                }, onRelease = { it.removeJavascriptInterface("JiuLi"); it.destroy(); if (web === it) web = null },
                     modifier = Modifier.fillMaxSize())
             }
         }
@@ -141,11 +173,15 @@ fun TerminalScreen(modifier: Modifier = Modifier) {
             }
         }
     }
+    if (pluginManager) ManagementScreen(RuntimeManager.get(context), com.hlz7.jiuli.protocol.ProtocolController.get(context),
+        ManagementTab.PLUGINS) { pluginManager = false }
 }
 
 private class TerminalBridge(private val terminal: InteractiveTerminal, private val dark: Boolean, private val fontSize: Int,
-                             private val onError: (String) -> Unit) : OfflineBridge {
+                             private val onError: (String) -> Unit, private val onNotice: (String) -> Unit,
+                             private val onCopy: (String) -> Unit) : OfflineBridge {
     private var last = ""
+    private var directoryHint = false
     @JavascriptInterface override fun initial(): String = JSONObject().put("dark", dark).put("fontSize", fontSize).toString()
     @JavascriptInterface override fun failure(message: String) {
         Handler(Looper.getMainLooper()).post { onError("终端视图加载失败：${message.take(200)}") }
@@ -155,6 +191,12 @@ private class TerminalBridge(private val terminal: InteractiveTerminal, private 
         if (text === last) return """{"reset":false,"data":""}"""
         val reset = !text.startsWith(last)
         val data = if (reset) text else text.substring(last.length)
+        if (!directoryHint && text.contains("already exists") && text.contains("not an empty")) {
+            directoryHint = true
+            Handler(Looper.getMainLooper()).post {
+                onNotice("目标插件目录已存在。已有 Git 仓库请更新；共享副本缺少 .git 时，可到「插件安装与更新」勾选保留旧目录后重新安装。")
+            }
+        }
         last = text
         return JSONObject().put("reset", reset).put("data", data).toString()
     }
@@ -164,4 +206,6 @@ private class TerminalBridge(private val terminal: InteractiveTerminal, private 
         }
     }
     @JavascriptInterface fun resize(columns: Int, rows: Int) { terminal.resize(columns, rows) }
+    @JavascriptInterface fun notice(text: String) { Handler(Looper.getMainLooper()).post { onNotice(text.take(300)) } }
+    @JavascriptInterface fun copy(text: String) { Handler(Looper.getMainLooper()).post { onCopy(text) } }
 }

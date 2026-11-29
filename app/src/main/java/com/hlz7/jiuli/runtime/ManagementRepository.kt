@@ -107,7 +107,8 @@ class LocalManagement(context: Context) {
         }
     }
 
-    suspend fun installPlugin(url: String, name: String, ref: String = ""): String = withContext(Dispatchers.IO) {
+    suspend fun installPlugin(url: String, name: String, ref: String = "", replaceExisting: Boolean = false,
+                              credentials: PluginGitCredentials? = null): String = withContext(Dispatchers.IO) {
         requireIdle()
         val parsed = URI(url)
         require(parsed.scheme == "https" && !parsed.host.isNullOrBlank() && parsed.userInfo == null &&
@@ -115,20 +116,81 @@ class LocalManagement(context: Context) {
         require(name.matches(Regex("[A-Za-z0-9][A-Za-z0-9_.-]{0,79}"))) { "插件目录名只支持字母、数字、点、横线和下划线" }
         runtime.withStoppedFiles {
             val target = files.resolve(listOf("plugins", name))
-            check(!target.exists()) { "插件目录已经存在" }
+            check(!target.exists() || replaceExisting) {
+                "plugins/$name 已存在。Git 仓库请使用版本管理更新；共享副本可能没有 .git，可勾选「保留旧目录并重新安装」。"
+            }
             val staging = ".jiuli-plugin-${java.util.UUID.randomUUID()}"
             val guestTemp = "/root/jiuli/plugins/$staging"
             if (ref.isNotBlank()) validateRef(ref)
             val checkout = if (ref.isBlank()) "" else "git -C ${quote(guestTemp)} checkout --detach \"${'$'}(git -C ${quote(guestTemp)} rev-parse --verify --end-of-options ${quote("$ref^{commit}")})\"; "
             files.resolve(listOf("plugins", staging))
-            val output = shell("set -e; trap 'rm -rf -- $guestTemp' EXIT; mkdir -p /root/jiuli/plugins; git -c credential.helper= clone -- ${quote(url)} ${quote(guestTemp)}; " +
-                checkout +
-                "git -C ${quote(guestTemp)} fsck --no-dangling; git -C ${quote(guestTemp)} rev-parse HEAD; " +
-                "mv -- ${quote(guestTemp)} ${quote("/root/jiuli/plugins/$name")}", 300)
-            val disabled = preferences.getStringSet("disabledSharedPlugins", emptySet()).orEmpty() - name
-            preferences.edit().putStringSet("disabledSharedPlugins", disabled).commit()
-            output
+            try {
+                val output = shell("set -e; ${credentials?.script(url).orEmpty()}mkdir -p /root/jiuli/plugins; " +
+                    "git -c credential.helper= -c http.followRedirects=false clone -- ${quote(url)} ${quote(guestTemp)}; " +
+                    checkout + "git -C ${quote(guestTemp)} fsck --no-dangling; git -C ${quote(guestTemp)} rev-parse HEAD", 300, credentials?.input(),
+                    credentials?.let { secret -> { value: String -> secret.redact(value) } })
+                val archived = finishPluginInstall(name, staging, replaceExisting)
+                val disabled = preferences.getStringSet("disabledSharedPlugins", emptySet()).orEmpty() - name
+                preferences.edit().putStringSet("disabledSharedPlugins", disabled).commit()
+                output + if (archived == null) "\n插件安装完成。" else "\n插件安装完成。原目录完整保留在回收站：$archived；config、data 和顶层配置已保留。"
+            } finally { removePluginStaging(staging) }
         }
+    }
+
+    /** Called under the runtime operation lock. Do not move the current installation before a clone succeeds. */
+    internal fun finishPluginInstall(name: String, staging: String, replace: Boolean): String? {
+        require(WorkspaceMirror.isSafeName(name) && staging.matches(Regex("\\.jiuli-plugin-[a-f0-9-]{36}")))
+        val current = files.resolve(listOf("plugins", name))
+        val candidate = files.resolve(listOf("plugins", staging))
+        check(candidate.isDirectory && File(candidate, ".git").exists()) { "新下载的插件不是完整 Git 仓库" }
+        var archive: File? = null
+        var metadata: File? = null
+        if (current.exists()) {
+            check(replace && current.isDirectory) { "目标目录已存在，请先确认是否重新安装" }
+            for (entryName in listOf("config", "data", ".env", "config.yaml", "config.yml", "config.json")) {
+                val source = File(current, entryName)
+                if (!source.exists() || Files.isSymbolicLink(source.toPath())) continue
+                Files.walkFileTree(source.toPath(), object : java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
+                    private fun destination(path: java.nio.file.Path) = files.resolve(listOf("plugins", staging, entryName) +
+                        source.toPath().relativize(path).map { it.toString() }.filter { it.isNotEmpty() })
+                    override fun preVisitDirectory(dir: java.nio.file.Path, attrs: java.nio.file.attribute.BasicFileAttributes): java.nio.file.FileVisitResult {
+                        destination(dir).mkdirs(); return java.nio.file.FileVisitResult.CONTINUE
+                    }
+                    override fun visitFile(file: java.nio.file.Path, attrs: java.nio.file.attribute.BasicFileAttributes): java.nio.file.FileVisitResult {
+                        if (!attrs.isSymbolicLink) {
+                            val to = destination(file); to.parentFile?.mkdirs()
+                            Files.copy(file, to.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                        }
+                        return java.nio.file.FileVisitResult.CONTINUE
+                    }
+                })
+            }
+            archive = File(trash, "$name--${System.currentTimeMillis()}-${java.util.UUID.randomUUID()}")
+            metadata = File(trash, "${archive.name}.metadata.json")
+            metadata.writeText(JSONObject().put("name", name).put("removedAt", System.currentTimeMillis()).toString())
+            Files.move(current.toPath(), archive.toPath())
+        }
+        try { Files.move(candidate.toPath(), current.toPath()) }
+        catch (failure: Exception) {
+            if (archive != null && !current.exists()) { Files.move(archive.toPath(), current.toPath()); metadata?.delete() }
+            throw failure
+        }
+        return archive?.name
+    }
+
+    private fun removePluginStaging(staging: String) {
+        require(staging.matches(Regex("\\.jiuli-plugin-[a-f0-9-]{36}")))
+        val directory = files.resolve(listOf("plugins", staging))
+        if (!directory.exists()) return
+        Files.walkFileTree(directory.toPath(), object : java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
+            override fun visitFile(file: java.nio.file.Path, attrs: java.nio.file.attribute.BasicFileAttributes): java.nio.file.FileVisitResult {
+                Files.delete(file); return java.nio.file.FileVisitResult.CONTINUE
+            }
+            override fun postVisitDirectory(dir: java.nio.file.Path, failure: java.io.IOException?): java.nio.file.FileVisitResult {
+                if (failure != null) throw failure
+                Files.delete(dir); return java.nio.file.FileVisitResult.CONTINUE
+            }
+        })
     }
 
     suspend fun pluginDocuments(name: String): List<String> = withContext(Dispatchers.IO) {
@@ -453,14 +515,15 @@ class LocalManagement(context: Context) {
         return "/root/jiuli/plugins/$id"
     }
 
-    private suspend fun shell(script: String, seconds: Long): String = withContext(Dispatchers.IO) {
+    private suspend fun shell(script: String, seconds: Long, input: String? = null, redact: ((String) -> String)? = null): String = withContext(Dispatchers.IO) {
         val process = runtime.openShell("export GIT_TERMINAL_PROMPT=0; $script")
         val timer = java.util.Timer(true)
         timer.schedule(object : java.util.TimerTask() { override fun run() { process.destroy() } }, seconds * 1000)
         try {
+            process.outputStream.use { stream -> if (input != null) { stream.write(input.toByteArray()); stream.flush() } }
             val text = StringBuilder()
             process.inputStream.bufferedReader().useLines { lines -> lines.forEach { line ->
-                if (text.length < 128 * 1024) text.appendLine(LogRedactor.clean(line))
+                if (text.length < 128 * 1024) text.appendLine(LogRedactor.clean(redact?.invoke(line) ?: line))
             } }
             check(process.waitFor() == 0) { text.toString().takeLast(4000).ifBlank { "命令失败或超时" } }
             text.toString().takeLast(8000)

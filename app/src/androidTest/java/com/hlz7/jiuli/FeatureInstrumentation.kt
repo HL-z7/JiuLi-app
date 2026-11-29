@@ -37,6 +37,8 @@ class FeatureChecks(private val owner: Instrumentation) {
             "插件文档、Git 历史切换与多代回收站恢复" to ::pluginLifecycle,
             "终端会话密文、读取、篡改拒绝与删除" to ::terminalArchive,
             "框架启动后关闭输出管道不闪退" to ::frameworkStop,
+            "真实触摸回滚、复制、代码双指缩放与中文替换" to { InteractionChecks(owner).run() },
+            "忙碌残留恢复、真实锁等待取消与连续新建终端" to ::terminalRecovery,
         )
         checks.forEach { (name, test) ->
             try { test(); results += "PASS $name" }
@@ -235,6 +237,8 @@ class FeatureChecks(private val owner: Instrumentation) {
         val name = "jiuli-fixture-${System.nanoTime()}"
         val directory = File(runtime.frameworkDirectory(), "plugins/$name").apply { mkdirs() }
         val marker = File(testContext.filesDir, "$name-outside").apply { writeText("keep") }
+        val stagingName = ".jiuli-plugin-${java.util.UUID.randomUUID()}"
+        val staging = File(directory.parentFile, stagingName)
         try {
             File(directory, "README.md").writeText("# Fixture\nfirst")
             File(directory, "docs").mkdirs()
@@ -264,7 +268,25 @@ class FeatureChecks(private val owner: Instrumentation) {
             helper.purgePlugins(setOf(second.storageId))
             check(marker.readText() == "keep")
             check(helper.plugins().none { it.name == name })
+            directory.mkdirs()
+            File(directory, "config").mkdirs()
+            File(directory, "config/user.yaml").writeText("fixture: preserve")
+            File(directory, "README.md").writeText("old source")
+            staging.mkdirs(); File(staging, ".git").mkdirs()
+            File(staging, "README.md").writeText("new source")
+            android.system.Os.symlink(marker.path, File(staging, "config").path)
+            runtime.withStoppedFiles {
+                check(runCatching { helper.finishPluginInstall(name, stagingName, true) }.isFailure)
+            }
+            check(File(directory, "config/user.yaml").readText() == "fixture: preserve")
+            File(staging, "config").delete()
+            val archived = runtime.withStoppedFiles { helper.finishPluginInstall(name, stagingName, true) }
+            check(archived != null)
+            check(File(directory, "README.md").readText() == "new source")
+            check(File(directory, "config/user.yaml").readText() == "fixture: preserve")
+            check(File(testContext.filesDir, "plugin-trash/$archived/README.md").readText() == "old source")
         } finally {
+            staging.deleteRecursively()
             directory.deleteRecursively()
             helper.plugins().filter { it.name == name && it.recycled }.forEach { helper.purgePlugins(setOf(it.storageId)) }
             marker.delete()
@@ -279,9 +301,11 @@ class FeatureChecks(private val owner: Instrumentation) {
         val helper = InteractiveTerminal.get(testContext)
         check(RuntimeManager.get(testContext).state.value.installed) { "此验证需要已安装的模拟器环境" }
         try {
-            helper.clear(); helper.start()
-            await { helper.state.value.transcript.contains("#") || helper.state.value.error != null }
+            helper.clear(); helper.resize(47, 18); helper.start()
+            await { (!helper.state.value.opening && helper.state.value.transcript.contains("❯")) || helper.state.value.error != null }
             check(helper.state.value.error == null) { helper.state.value.error.orEmpty() }
+            helper.write("stty size\r")
+            await { helper.state.value.transcript.lineSequence().any { it.trim() == "18 47" } }
             helper.write("cd /tmp; read -p 'JIULI_PROMPT>' answer; printf 'RESULT:%s\\n' \"${'$'}answer\"\r")
             await { helper.state.value.transcript.contains("JIULI_PROMPT>") }
             helper.write("interactive-ok\r")
@@ -294,6 +318,46 @@ class FeatureChecks(private val owner: Instrumentation) {
             helper.write("printf 'CTRL_OK\\n'\r")
             await { helper.state.value.transcript.lineSequence().any { it.trim() == "CTRL_OK" } }
         } finally { helper.stop(); await { !helper.state.value.running && !helper.state.value.closing } }
+    }
+    private fun terminalRecovery(): Unit = runBlocking {
+        val runtime = RuntimeManager.get(testContext)
+        val terminal = InteractiveTerminal.get(testContext)
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var holder: kotlinx.coroutines.Job? = null
+        val field = runtime.javaClass.getDeclaredField("mutable").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val mutable = field.get(runtime) as kotlinx.coroutines.flow.MutableStateFlow<RuntimeState>
+        check(!runtime.state.value.busy && !runtime.state.value.running)
+        try {
+            // Reproduce the reported UI flag after a cancelled service: there is no actual operation lock.
+            mutable.value = mutable.value.copy(busy = true)
+            terminal.start()
+            await { !terminal.state.value.opening && terminal.state.value.transcript.contains("❯") }
+            terminal.write("printf 'RECOVERED_BUSY\\n'\r")
+            await { terminal.state.value.transcript.contains("RECOVERED_BUSY\r\n") }
+            check(!runtime.state.value.busy)
+            terminal.stop(); await { !terminal.state.value.running && !terminal.state.value.closing }
+            val locked = kotlinx.coroutines.CompletableDeferred<Unit>()
+            holder = launch(kotlinx.coroutines.Dispatchers.IO) {
+                runtime.withStoppedFiles { locked.complete(Unit); release.await() }
+            }
+            locked.await()
+            terminal.start(); delay(200)
+            check(terminal.state.value.opening) { "真实文件操作未完成时不应绕过锁" }
+            terminal.stop(); await { !terminal.state.value.running && !terminal.state.value.closing }
+            release.complete(Unit); holder.join()
+            repeat(3) {
+                terminal.start()
+                await { !terminal.state.value.opening && terminal.state.value.transcript.contains("❯") }
+                terminal.stop(); await { !terminal.state.value.running && !terminal.state.value.closing }
+                delay(1100)
+            }
+        } finally {
+            release.complete(Unit); holder?.cancelAndJoin()
+            terminal.stop()
+            await { !terminal.state.value.running && !terminal.state.value.closing }
+            if (mutable.value.busy) mutable.value = mutable.value.copy(busy = false)
+        }
     }
     private fun cancelCommand(): Unit = runBlocking {
         val manager = RuntimeManager.get(testContext)

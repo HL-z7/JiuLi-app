@@ -49,6 +49,7 @@ class EditorModel : ViewModel() {
     var characters by mutableIntStateOf(0)
     var draft by mutableStateOf("")
     var compatible by mutableStateOf(false)
+    var fontSize by mutableIntStateOf(0)
     private var started = false
     fun load(files: RuntimeFiles, path: List<String>, shared: Boolean) {
         if (started) return
@@ -131,6 +132,8 @@ class EditorActivity : ComponentActivity() {
                             IconButton(onClick = { command("undo") }) { Icon(Icons.AutoMirrored.Rounded.Undo, "撤回编辑") }
                             IconButton(onClick = { command("redo") }) { Icon(Icons.AutoMirrored.Rounded.Redo, "重做编辑") }
                             IconButton(onClick = { command("search") }) { Icon(Icons.Rounded.FindReplace, "搜索与替换") }
+                            IconButton(onClick = { web?.evaluateJavascript("window.JiuLiEditor?.setFontSize(window.JiuLiEditor.fontSize()-1)", null) }) { Icon(Icons.Rounded.ZoomOut, "缩小代码字号") }
+                            IconButton(onClick = { web?.evaluateJavascript("window.JiuLiEditor?.setFontSize(window.JiuLiEditor.fontSize()+1)", null) }) { Icon(Icons.Rounded.ZoomIn, "放大代码字号") }
                             IconButton(onClick = { command("format") }) { Icon(Icons.Rounded.AutoFixHigh, "格式化代码") }
                             IconButton(onClick = { command("selectAll") }) { Icon(Icons.Rounded.SelectAll, "全选代码") }
                             IconButton(onClick = { command("copy") }) { Icon(Icons.Rounded.ContentCopy, "复制选中代码") }
@@ -198,13 +201,16 @@ class EditorActivity : ComponentActivity() {
         @JavascriptInterface override fun initial(): String {
             val appearance = AppearancePreferences(applicationContext).state.value
             return JSONObject().put("name", path.last()).put("text", model.draft).put("dark", dark())
-                .put("fontSize", appearance.editorFontSize).put("wrap", appearance.editorWrap).put("tabSize", appearance.editorTabSize).toString()
+                .put("fontSize", model.fontSize.takeIf { it > 0 } ?: appearance.editorFontSize)
+                .put("accent", "#%06X".format(appearance.accentArgb and 0xFFFFFF))
+                .put("wrap", appearance.editorWrap).put("tabSize", appearance.editorTabSize).toString()
         }
         @JavascriptInterface override fun failure(message: String) = runOnUiThread {
             model.message = "代码视图加载失败，已切换兼容文本模式：${message.take(160)}"
             model.compatible = true
         }
         @JavascriptInterface fun ready(lines: Int, characters: Int) = runOnUiThread { model.lines = lines; model.characters = characters }
+        @JavascriptInterface fun zoom(size: Int) = runOnUiThread { model.fontSize = size.coerceIn(8, 32) }
         @JavascriptInterface fun changed(text: String, lines: Int, characters: Int) = runOnUiThread {
             if (text.length <= RuntimeFiles.MAX_EDITOR_BYTES) {
                 model.draft = text; model.lines = lines; model.characters = characters; model.dirty = text != model.document?.text

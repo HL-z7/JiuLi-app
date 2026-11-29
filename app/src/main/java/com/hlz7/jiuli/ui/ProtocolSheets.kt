@@ -15,6 +15,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import com.hlz7.jiuli.protocol.ProtocolConfig
 import com.hlz7.jiuli.protocol.ProtocolController
 import com.hlz7.jiuli.protocol.ProtocolKind
@@ -59,7 +61,9 @@ fun ProtocolManagerSheet(state: ProtocolUiState, controller: ProtocolController,
                             scope.launch {
                                 try { controller.connect(index); onDismiss() } finally { working = false }
                             }
-                        }, enabled = !working, shape = RoundedCornerShape(13.dp), modifier = Modifier.weight(1f)) { Text("连接") }
+                        }, enabled = !working, shape = RoundedCornerShape(13.dp), modifier = Modifier.weight(1f).semantics {
+                            contentDescription = "连接机器人 ${config.selfId}"
+                        }) { Text("连接") }
                         OutlinedButton(onClick = {
                             working = true
                             scope.launch {

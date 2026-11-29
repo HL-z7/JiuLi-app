@@ -37,11 +37,19 @@ internal fun offlineWeb(context: Context, script: String, dark: Boolean, bridge:
     return WebView(context).apply {
         layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         setBackgroundColor(Color.parseColor(background))
-        // This isolated work surface also works on OEM WebViews with broken SurfaceControl/Compose compositing.
-        setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+        // Keep scrolling/canvas work on the GPU. EditorActivity retains a native text fallback for OEM issues.
+        setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        setOnTouchListener { view, event ->
+            view.parent?.requestDisallowInterceptTouchEvent(event.actionMasked != android.view.MotionEvent.ACTION_UP &&
+                event.actionMasked != android.view.MotionEvent.ACTION_CANCEL)
+            false
+        }
         importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         settings.saveFormData = false
         settings.javaScriptEnabled = true
+        settings.setSupportZoom(false)
+        settings.builtInZoomControls = false
+        settings.displayZoomControls = false
         settings.allowFileAccess = false
         settings.allowContentAccess = false
         settings.blockNetworkLoads = true

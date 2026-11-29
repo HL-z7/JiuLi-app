@@ -1,0 +1,104 @@
+package com.hlz7.jiuli.ui
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import com.hlz7.jiuli.protocol.*
+import org.json.JSONObject
+import kotlin.math.roundToInt
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun ConversationMessageRow(message: MessageEnvelope, previous: MessageEnvelope?, all: List<MessageEnvelope>,
+    config: ProtocolConfig?, session: ChatSession?, controller: ProtocolController, online: Boolean, selecting: Boolean,
+    checked: Boolean, toggle: () -> Unit, menu: () -> Unit, reply: () -> Unit,
+    profile: () -> Unit, mention: () -> Unit, jump: (String) -> Unit, modifier: Modifier = Modifier) {
+    val raw = remember(message.rawJson) { runCatching { JSONObject(message.rawJson) }.getOrDefault(JSONObject()) }
+    val sender = raw.optJSONObject("sender")
+    val role = raw.optString("role").ifBlank { sender?.optString("role").orEmpty() }
+    val title = raw.optString("title").ifBlank { sender?.optString("title").orEmpty() }
+    val avatar = raw.optString("avatar").ifBlank { sender?.optString("avatar").orEmpty() }
+    val roleLabel = when (role) { "owner" -> "群主"; "admin" -> "管理员"; else -> "" }
+    val quoteId = remember(message.rawJson) { MessageContent.parts(message).firstOrNull { it.type == "reply" }?.value("id")
+        .orEmpty().ifBlank { raw.optString("ref_msg_idx") } }
+    val quoted = all.firstOrNull { it.id == quoteId }
+    val quoteText = quoted?.let { "${it.senderName}：${it.text}" } ?: raw.optString("ref_text")
+    val density = LocalDensity.current
+    val limit = with(density) { 68.dp.toPx() }
+    var swipe by remember(message.id) { mutableFloatStateOf(0f) }
+    val mine = message.isOutgoing
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (previous == null || message.timestamp - previous.timestamp > 300_000 ||
+            formatTime(previous.timestamp, "yyyy-MM-dd") != formatTime(message.timestamp, "yyyy-MM-dd")) {
+            Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .8f)) {
+                    Text(formatTime(message.timestamp, "MM-dd HH:mm"), Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        if (raw.optBoolean("_app_notice") || raw.optBoolean("is_notice")) {
+            Text(message.text, Modifier.fillMaxWidth().padding(8.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else Row(Modifier.fillMaxWidth().offset { IntOffset(swipe.roundToInt(), 0) }.then(
+            if (online && !selecting) Modifier.draggable(rememberDraggableState { swipe = (swipe + it).coerceIn(-limit, limit) },
+                Orientation.Horizontal, onDragStopped = { if (swipe > limit * .65f) reply(); swipe = 0f }) else Modifier),
+            horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start, verticalAlignment = Alignment.Top) {
+            if (selecting) Checkbox(checked, { toggle() })
+            if (!mine) {
+                QqAvatar(message.senderId, message.senderName, config, provided = avatar, online = online, click = profile,
+                    hold = if (session?.isGroup == true && online) mention else null)
+                Spacer(Modifier.width(8.dp))
+            }
+            Column(Modifier.widthIn(max = 288.dp).weight(1f, fill = false),
+                horizontalAlignment = if (mine) Alignment.End else Alignment.Start, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (!mine) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(message.senderName.ifBlank { message.senderId }, Modifier.weight(1f, fill = false).combinedClickable(onClick = profile),
+                        maxLines = 1, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (roleLabel.isNotBlank()) IdentityBadge(roleLabel)
+                    if (title.isNotBlank()) IdentityBadge(title.take(16))
+                }
+                Surface(color = when { checked -> MaterialTheme.colorScheme.secondaryContainer
+                    mine -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = .96f)
+                    else -> MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = .96f) },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.combinedClickable(onClick = { if (selecting) toggle() }, onLongClick = menu)) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (quoteId.isNotBlank() || quoteText.isNotBlank()) Surface(
+                            onClick = { if (quoteId.isNotBlank()) jump(quoteId) },
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .8f), shape = RoundedCornerShape(8.dp)) {
+                            Text(quoteText.ifBlank { "引用消息 #$quoteId" }, Modifier.padding(8.dp), maxLines = 3,
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        RichMessageContent(message, config, controller, online, hideReply = true)
+                    }
+                }
+                if (mine) Text("${formatTime(message.timestamp)} · 已发送", style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (mine) {
+                Spacer(Modifier.width(8.dp))
+                QqAvatar(message.senderId.ifBlank { config?.selfId.orEmpty() }, "我", config, provided = avatar, online = online, click = profile)
+            }
+        }
+    }
+}
+
+@Composable
+private fun IdentityBadge(text: String) {
+    Surface(color = MaterialTheme.colorScheme.primary.copy(alpha = .12f), shape = RoundedCornerShape(4.dp)) {
+        Text(text, Modifier.padding(horizontal = 4.dp, vertical = 1.dp), maxLines = 1,
+            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+    }
+}

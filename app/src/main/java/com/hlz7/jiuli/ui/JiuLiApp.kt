@@ -36,6 +36,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hlz7.jiuli.protocol.ProtocolController
 import com.hlz7.jiuli.runtime.RuntimeManager
 import com.hlz7.jiuli.runtime.RuntimeService
+import com.hlz7.jiuli.runtime.InteractiveTerminal
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.map
@@ -84,6 +88,12 @@ fun JiuLiApp(runtime: RuntimeManager, protocols: ProtocolController, appearance:
     }
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    var pendingStart by remember { mutableStateOf<String?>(null) }
+    fun requestStart(action: String) {
+        val terminal = InteractiveTerminal.get(context).state.value
+        if (terminal.running || terminal.closing) pendingStart = action
+        else RuntimeService.request(context, action)
+    }
     fun notify(text: String) { scope.launch { snackbar.showSnackbar(text) } }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
@@ -122,9 +132,9 @@ fun JiuLiApp(runtime: RuntimeManager, protocols: ProtocolController, appearance:
         sync = { scope.launch { runtime.syncWorkspace() } },
         clear = { clearWorkspace = true },
     )
-    val start = { RuntimeService.request(context, RuntimeService.ACTION_START) }
+    val start = { requestStart(RuntimeService.ACTION_START) }
     val stop = { RuntimeService.request(context, RuntimeService.ACTION_STOP) }
-    val restart = { RuntimeService.request(context, RuntimeService.ACTION_RESTART) }
+    val restart = { requestStart(RuntimeService.ACTION_RESTART) }
     val prepareInstall = { page = Page.ENV; showInstall = true }
     val openDocs = {
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://hlz7.com/"))) }
@@ -218,6 +228,25 @@ fun JiuLiApp(runtime: RuntimeManager, protocols: ProtocolController, appearance:
         }
     }
     if (showManagement) ManagementScreen(runtime, protocols, managementTab) { showManagement = false }
+    pendingStart?.let { action ->
+        AlertDialog(onDismissRequest = { pendingStart = null }, icon = { Icon(Icons.Rounded.Terminal, null) },
+            title = { Text("先结束交互终端？") },
+            text = { Text("启动框架前需要结束终端并同步共享文件。正在运行的终端程序也会结束，请先保存其中的工作。") },
+            confirmButton = { TextButton(onClick = {
+                pendingStart = null
+                scope.launch {
+                    try {
+                        val terminal = InteractiveTerminal.get(context)
+                        terminal.stop()
+                        withTimeout(90_000) { terminal.state.first { !it.running && !it.closing } }
+                        RuntimeService.request(context, action)
+                    } catch (_: TimeoutCancellationException) { snackbar.showSnackbar("终端或同步尚未结束，请在环境页查看进度后重试") }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (failure: Exception) { snackbar.showSnackbar(failure.message ?: "结束终端失败") }
+                }
+            }) { Text("结束终端并启动") } },
+            dismissButton = { TextButton(onClick = { pendingStart = null }) { Text("取消") } })
+    }
     if (showInstall) InstallSheet(state, workspaceActions.choose, onDismiss = { showInstall = false }, onInstall = {
         showInstall = false
         RuntimeService.request(context, RuntimeService.ACTION_INSTALL)

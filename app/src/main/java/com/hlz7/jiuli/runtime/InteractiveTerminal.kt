@@ -10,7 +10,7 @@ import java.io.DataOutputStream
 
 data class TerminalState(val running: Boolean = false, val transcript: String = "", val error: String? = null,
     val exitCode: Int? = null, val sessionId: String = "", val startedAt: Long = 0, val notice: String? = null,
-    val closing: Boolean = false)
+    val closing: Boolean = false, val opening: Boolean = false)
 
 /** A real persistent PTY. Input bytes are delivered to the active shell/program, not run as one-off jobs. */
 class InteractiveTerminal private constructor(context: Context) {
@@ -23,13 +23,13 @@ class InteractiveTerminal private constructor(context: Context) {
     private var input: Channel<Frame>? = null
     private var stopRequested = false
     private var sessionJob: Job? = null
+    @Volatile private var dimensions = 100 to 28
     val history = TerminalHistory(app)
 
     @Synchronized fun start() {
         check(sessionJob?.isActive != true) { "请等待上次会话保存与共享同步结束" }
-        check(!RuntimeManager.get(app).state.value.busy) { "请等待当前安装或文件操作结束" }
         stopRequested = false
-        mutable.value = TerminalState(running = true, sessionId = java.util.UUID.randomUUID().toString(),
+        mutable.value = TerminalState(running = true, opening = true, sessionId = java.util.UUID.randomUUID().toString(),
             startedAt = System.currentTimeMillis())
         RuntimeService.request(app, RuntimeService.ACTION_KEEP)
         val frames = Channel<Frame>(32)
@@ -37,9 +37,26 @@ class InteractiveTerminal private constructor(context: Context) {
         sessionJob = scope.launch {
             var archive: Job? = null
             var writer: Job? = null
+            var opened = false
             try {
-                val owned = RuntimeManager.get(app).openShell("cd /root/jiuli\nexec /bin/bash --noprofile --norc -i", terminal = true)
+                val size = dimensions
+                val owned = RuntimeManager.get(app).openTerminal("""
+                    cd /root/jiuli
+                    export COLORTERM=truecolor CLICOLOR=1 FORCE_COLOR=1
+                    export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=color.ui GIT_CONFIG_VALUE_0=auto
+                    rc=${'$'}(mktemp /tmp/jiuli-shell.XXXXXX)
+                    cat > "${'$'}rc" <<'JIULI_RC'
+                    alias ls='ls --color=auto'
+                    alias grep='grep --color=auto'
+                    PS1='\[\e[38;5;111m\]\w\[\e[0m\] \[\e[38;5;213m\]❯\[\e[0m\] '
+                    rm -f -- "${'$'}{BASH_SOURCE[0]}"
+                    JIULI_RC
+                    exec /bin/bash --noprofile --rcfile "${'$'}rc" -i
+                """.trimIndent(), size.first, size.second)
+                opened = true
                 process = owned
+                resize(dimensions.first, dimensions.second)
+                mutable.update { it.copy(opening = false, error = null) }
                 if (stopRequested) owned.destroy()
                 writer = launch {
                     try {
@@ -73,35 +90,36 @@ class InteractiveTerminal private constructor(context: Context) {
                 mutable.update { it.copy(exitCode = code) }
             } catch (failure: Exception) {
                 if (!stopRequested) mutable.update { it.copy(error = failure.message ?: "交互终端启动失败") }
-            } finally {
+            } finally { withContext(NonCancellable) {
                 mutable.update { it.copy(closing = true) }
                 frames.close()
                 process?.destroy(); process = null
                 writer?.cancelAndJoin(); archive?.cancelAndJoin()
                 saveHistory(System.currentTimeMillis())
-                mutable.update { it.copy(running = false) }
+                mutable.update { it.copy(running = false, opening = false) }
                 val runtime = RuntimeManager.get(app)
                 try {
-                    if (!runtime.state.value.running && runtime.state.value.workspaceName != null) {
+                    if (opened && !runtime.state.value.running && runtime.state.value.workspaceName != null) {
                         runtime.syncWorkspace()
                         mutable.update { it.copy(notice = runtime.state.value.workspaceError?.let { message -> "共享同步失败：$message" }
                             ?: runtime.state.value.workspaceStatus) }
                     } else mutable.update { it.copy(notice = "命令已在 /root/jiuli 执行；共享目录需在停止框架后同步。") }
                 } finally { mutable.update { it.copy(closing = false) } }
-            }
+            } }
         }
     }
     fun write(text: String) {
-        check(mutable.value.running) { "终端未启动" }
+        check(mutable.value.running && !mutable.value.opening) { "终端正在准备，请等待提示符出现" }
         require(text.toByteArray().size <= 32768) { "单次输入过长" }
         check(input?.trySend(Frame(0, text.toByteArray(Charsets.UTF_8)))?.isSuccess == true) { "终端未启动或输入队列繁忙" }
     }
     fun resize(columns: Int, rows: Int) {
         if (columns !in 1..1000 || rows !in 1..1000) return
+        dimensions = columns to rows
         input?.trySend(Frame(1, byteArrayOf((columns shr 8).toByte(), columns.toByte(), (rows shr 8).toByte(), rows.toByte())))
     }
     fun clear() { mutable.update { it.copy(transcript = "") } }
-    fun stop() { stopRequested = true; process?.destroy() }
+    fun stop() { stopRequested = true; process?.destroy(); if (process == null) sessionJob?.cancel() }
     private fun saveHistory(ended: Long) {
         val current = mutable.value
         if (current.sessionId.isEmpty()) return

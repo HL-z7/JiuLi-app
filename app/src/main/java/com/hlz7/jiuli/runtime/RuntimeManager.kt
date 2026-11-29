@@ -179,19 +179,29 @@ class RuntimeManager private constructor(context: Context) {
     internal fun protocolDirectory(): File = WorkspaceMirror.safePrivateDirectory(app.filesDir, File(root, "protocols"))
     internal fun hasLinuxQq(): Boolean = File(guest, "opt/QQ/qq").isFile
 
+    /** Acquire the real operation lock. A cancelled service may have left a stale UI busy flag. */
+    internal suspend fun openTerminal(script: String, columns: Int, rows: Int): Process = operations.withLock {
+        currentCoroutineContext().ensureActive()
+        check(installJob?.isActive != true && task?.isAlive != true) { "正在执行运行环境操作，请稍后重试" }
+        mutable.update { it.copy(busy = false) }
+        openShell(script, terminal = true, terminalColumns = columns, terminalRows = rows)
+    }
+
     internal suspend fun <T> withStoppedFiles(block: suspend () -> T): T = operations.withLock {
         check(bot == null && !mutable.value.busy && !InteractiveTerminal.get(app).state.value.running) { "请先停止框架与交互终端，并等待当前文件操作结束" }
         mutable.update { it.copy(busy = true) }
         try { block() } finally { mutable.update { it.copy(busy = false) } }
     }
 
-    internal fun openShell(script: String, terminal: Boolean = false): Process {
+    internal fun openShell(script: String, terminal: Boolean = false, terminalColumns: Int = 100, terminalRows: Int = 28): Process {
         check(marker.isFile) { "请先安装运行环境" }
         verifyNative()
         val builder = guestProcess(script)
         if (terminal) {
             val command = builder.command().toList()
-            builder.command(listOf(command.first(), "${app.applicationInfo.nativeLibraryDir}/libterminal-runner.so", "100", "28") + command.drop(1))
+            require(terminalColumns in 1..1000 && terminalRows in 1..1000)
+            builder.command(listOf(command.first(), "${app.applicationInfo.nativeLibraryDir}/libterminal-runner.so",
+                terminalColumns.toString(), terminalRows.toString()) + command.drop(1))
         }
         return builder.start()
     }
@@ -355,11 +365,19 @@ class RuntimeManager private constructor(context: Context) {
                     bot = null
                     mutable.update { it.copy(running = false, startedAtElapsedMs = 0, busy = true, phase = "正在保存共享工作区") }
                     log("进程退出，退出码 $exit")
-                    exportWorkspaceSafely("JiuLi 进程退出后的共享工作区导出失败")
-                    mutable.update { it.copy(busy = false, phase = "进程已退出（$exit）") }
+                    try { exportWorkspaceSafely("JiuLi 进程退出后的共享工作区导出失败") }
+                    finally { mutable.update { it.copy(busy = false, phase = "进程已退出（$exit）") } }
                 }
             }
         } catch (cancelled: CancellationException) {
+            withContext(NonCancellable) {
+                operations.withLock {
+                    if (bot === owned) {
+                        bot = null; terminate(owned)
+                        mutable.update { it.copy(running = false, busy = false, startedAtElapsedMs = 0, phase = "启动任务已结束") }
+                    }
+                }
+            }
             throw cancelled
         } catch (failure: Exception) {
             operations.withLock {
@@ -368,8 +386,8 @@ class RuntimeManager private constructor(context: Context) {
                     mutable.update { it.copy(running = false, startedAtElapsedMs = 0, busy = true,
                         phase = "进程已停止", error = "框架输出读取失败：${failure.message}") }
                     log("框架输出读取失败：${failure.message}")
-                    exportWorkspaceSafely("输出中断后的共享工作区导出失败")
-                    mutable.update { it.copy(busy = false) }
+                    try { exportWorkspaceSafely("输出中断后的共享工作区导出失败") }
+                    finally { mutable.update { it.copy(busy = false) } }
                 }
             }
         } finally { terminate(owned) }
@@ -378,11 +396,12 @@ class RuntimeManager private constructor(context: Context) {
     suspend fun stop() = withContext(Dispatchers.IO) {
         operations.withLock {
             val owned = bot ?: return@withLock
-            bot = null; terminate(owned)
-            mutable.update { it.copy(running = false, startedAtElapsedMs = 0, busy = true, phase = "正在保存共享工作区") }
-            log("已停止 JiuLi 及其子进程")
-            exportWorkspaceSafely("机器人已停止，但共享工作区导出失败")
-            mutable.update { it.copy(running = false, phase = "已停止", busy = false) }
+            try {
+                bot = null; terminate(owned)
+                mutable.update { it.copy(running = false, startedAtElapsedMs = 0, busy = true, phase = "正在保存共享工作区") }
+                log("已停止 JiuLi 及其子进程")
+                exportWorkspaceSafely("机器人已停止，但共享工作区导出失败")
+            } finally { mutable.update { it.copy(running = false, startedAtElapsedMs = 0, phase = "已停止", busy = false) } }
         }
     }
 

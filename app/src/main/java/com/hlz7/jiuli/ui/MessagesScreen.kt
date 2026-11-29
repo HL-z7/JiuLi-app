@@ -120,6 +120,9 @@ private fun SessionList(state: ProtocolUiState, controller: ProtocolController, 
     val context = LocalContext.current
     val options = remember { SessionPreferences.get(context) }
     val optionsRevision by options.revision.collectAsStateWithLifecycle()
+    val avatarConfig = state.configs.getOrNull(state.activeIndex) ?: state.configs.firstOrNull {
+        runCatching { com.hlz7.jiuli.protocol.MessageIdentity.profileKey(it) }.getOrNull() == state.historyProfileKey
+    }
     var sortByName by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(query, state.sessions, state.historyProfileKey, optionsRevision) {
         searching = true
@@ -171,7 +174,8 @@ private fun SessionList(state: ProtocolUiState, controller: ProtocolController, 
                 Surface(onClick = { focus.clearFocus(); onOpen(session) }, color = if (openId == session.id) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface.copy(alpha = .5f)) {
                     Row(Modifier.fillMaxWidth().heightIn(min = if (appearance.compactLists) 68.dp else 84.dp).padding(horizontal = 16.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        if (appearance.showAvatars) SessionAvatar(session)
+                        if (appearance.showAvatars) QqAvatar(session.id.substringAfter(':'), session.title, avatarConfig,
+                            group = session.isGroup, provided = session.avatar, online = state.activeIndex >= 0, modifier = Modifier.size(46.dp))
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(options.alias(state.historyProfileKey, session.id).ifBlank { session.title }, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
@@ -207,18 +211,6 @@ private fun SessionList(state: ProtocolUiState, controller: ProtocolController, 
         catch (failure: Exception) { newError = failure.message }
     } }, enabled = newQq.isNotBlank()) { Text("打开会话") } },
         dismissButton = { TextButton(onClick = { newSession = false }) { Text("取消") } })
-}
-
-@Composable
-private fun SessionAvatar(session: ChatSession, modifier: Modifier = Modifier) {
-    Surface(modifier.size(44.dp), shape = RoundedCornerShape(15.dp),
-        color = if (session.isGroup) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.tertiaryContainer) {
-        Box(contentAlignment = Alignment.Center) {
-            if (session.isGroup) Icon(Icons.Rounded.Group, null, Modifier.size(23.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
-            else Text(session.title.firstOrNull()?.toString() ?: "?", fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onTertiaryContainer)
-        }
-    }
 }
 
 private fun isToday(timestamp: Long): Boolean = formatTime(timestamp, "yyyy-MM-dd") == formatTime(System.currentTimeMillis(), "yyyy-MM-dd")

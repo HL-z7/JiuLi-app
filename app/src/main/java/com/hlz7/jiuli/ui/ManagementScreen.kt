@@ -32,6 +32,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 enum class ManagementTab(val title: String) {
     OVERVIEW("仪表盘"), PLUGINS("插件市场"), DATABASE("数据库"), VERSIONS("版本管理"), ACCOUNTS("账号管理")
@@ -163,6 +164,9 @@ private fun PluginManagement(local: LocalManagement, api: PanelApi?, revision: I
     val prefs = remember { context.getSharedPreferences("market", android.content.Context.MODE_PRIVATE) }
     var section by remember { mutableIntStateOf(0) }
     var installRef by remember { mutableStateOf("") }
+    var replaceExisting by remember { mutableStateOf(false) }
+    var gitUsername by remember { mutableStateOf("") }
+    var gitToken by remember { mutableStateOf("") }
     var source by remember { mutableStateOf(if (api == null) prefs.getString("source", PluginCatalog.DEFAULT_SOURCE).orEmpty() else "") }
     var keyword by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
@@ -240,12 +244,33 @@ private fun PluginManagement(local: LocalManagement, api: PanelApi?, revision: I
         }
         Panel {
             SectionHeading("从仓库安装", if (api == null) "安装到本机 plugins；运行时会执行插件代码" else "交给服务端插件管理器")
-            OutlinedTextField(url, { url = it }, label = { Text("HTTPS Git 仓库地址") }, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(url, { value ->
+                val address = value.toHttpUrlOrNull()
+                if (address != null && (address.username.isNotEmpty() || address.password.isNotEmpty())) {
+                    if (api == null) { gitUsername = address.username; gitToken = address.password }
+                    else info = "已从地址移除凭据；远程安装请在服务端配置 Git 认证。"
+                    url = address.newBuilder().username("").password("").build().toString()
+                } else url = value
+            }, label = { Text("HTTPS Git 仓库地址") }, modifier = Modifier.fillMaxWidth())
             if (api == null) OutlinedTextField(name, { name = it }, label = { Text("插件目录名") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            if (api == null) {
+                OutlinedTextField(gitUsername, { gitUsername = it }, label = { Text("Git 用户名（私有仓库选填）") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                OutlinedTextField(gitToken, { gitToken = it }, label = { Text("Git 访问密钥 / 密码（仅本次安装使用）") },
+                    visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true)
+                Text("仓库地址请去掉用户名和密钥；凭据通过私有输入管道发送，不保存到设置。", style = MaterialTheme.typography.bodySmall)
+            }
             if (api == null) OutlinedTextField(installRef, { installRef = it }, label = { Text("指定历史版本（可选：标签 / 分支 / 提交）") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-            Button(onClick = { val selectedUrl = url; val selectedName = name; val selectedRef = installRef
-                confirm("安装插件：$selectedUrl${if (api == null) "\n目录：$selectedName\n安装后可在终端按插件文档补依赖。" else ""}") {
-                    if (api == null) info = local.installPlugin(selectedUrl, selectedName, selectedRef)
+            if (api == null) Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(replaceExisting, { replaceExisting = it })
+                Text("保留旧目录到回收站并重新安装；保留 config / data", style = MaterialTheme.typography.bodySmall)
+            }
+            Button(onClick = { val selectedUrl = url; val selectedName = name; val selectedRef = installRef; val replacing = replaceExisting
+                confirm("安装插件：$selectedUrl${if (api == null) "\n目录：$selectedName\n${if (replacing) "若目录已存在，将在下载成功后移入回收站，保留配置与数据。\n" else ""}安装后可在终端按插件文档补依赖。" else ""}") {
+                    if (api == null) {
+                        val credentials = if (gitToken.isBlank()) null else PluginGitCredentials(gitUsername, gitToken)
+                        try { info = local.installPlugin(selectedUrl, selectedName, selectedRef, replacing, credentials) }
+                        finally { gitToken = "" }
+                    }
                     else { api.call("/api/plugins-market/install", JSONObject().put("url", selectedUrl)); tasks = api.call("/api/plugins-market/tasks").optJSONArray("tasks") }
                 }
             }, enabled = !busy && url.isNotBlank() && (api != null || name.isNotBlank())) { Text("安装所选仓库") }

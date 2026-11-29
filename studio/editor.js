@@ -22,10 +22,16 @@ import * as postcssPlugin from "prettier/plugins/postcss";
 import * as htmlPlugin from "prettier/plugins/html";
 import * as markdownPlugin from "prettier/plugins/markdown";
 import { format as sqlFormat } from "sql-formatter";
+import { chineseSearchPanel, installSearchStyles } from "./editor-search.js";
+import { installEditorPinch } from "./editor-zoom.js";
 
 const initial = JSON.parse(JiuLi.initial());
 const extension = initial.name.split(".").pop().toLowerCase();
 const theme = new Compartment();
+const font = new Compartment();
+let fontSize = initial.fontSize || 14;
+const fontStyle = () => EditorView.theme({ "&": { fontSize: `${fontSize}px` } });
+installSearchStyles(initial.dark, initial.accent);
 const language =
   ["js", "mjs", "cjs", "jsx"].includes(extension) ? javascript({ jsx: true }) :
   ["ts", "tsx"].includes(extension) ? javascript({ typescript: true, jsx: true }) :
@@ -43,17 +49,21 @@ const view = new EditorView({
     doc: initial.text,
     extensions: [
       basicSetup, language, keymap.of([indentWithTab]),
-      search({ top: true }),
+      search({ top: true, createPanel: chineseSearchPanel }),
+      EditorState.phrases.of({ "Find": "查找", "Replace": "替换", "next": "下一个", "previous": "上一个",
+        "all": "全选匹配", "match case": "区分大小写", "regexp": "正则", "by word": "全词",
+        "replace": "替换", "replace all": "全部替换", "Go to line": "跳转到行" }),
       theme.of(initial.dark ? oneDark : []),
       initial.wrap === false ? [] : EditorView.lineWrapping,
       EditorState.tabSize.of(initial.tabSize || 2),
       indentUnit.of(" ".repeat(initial.tabSize || 2)),
       EditorView.theme({
-        "&": { height: "100%", fontSize: `${initial.fontSize || 14}px` },
+        "&": { height: "100%" },
         ".cm-scroller": { overflow: "auto", fontFamily: "monospace" },
         ".cm-content": { paddingBottom: "40px" },
         ".cm-search": { padding: "10px", fontSize: `${initial.fontSize || 14}px` },
       }),
+      font.of(fontStyle()),
       EditorView.updateListener.of((update) => {
         if (!update.docChanged) return;
         clearTimeout(notifyTimer);
@@ -63,12 +73,23 @@ const view = new EditorView({
   }),
   parent: document.getElementById("root"),
 });
+function setFontSize(size, anchor = null) {
+  fontSize = Math.max(8, Math.min(32, size));
+  view.dispatch({ effects: [font.reconfigure(fontStyle()),
+    ...(anchor == null ? [] : [EditorView.scrollIntoView(anchor, { y: "center" })])] });
+  view.requestMeasure();
+  if (typeof JiuLi.zoom === "function") JiuLi.zoom(fontSize);
+}
+installEditorPinch(view, () => fontSize, setFontSize);
 window.JiuLiEditor = {
+  setFontSize,
+  fontSize: () => fontSize,
   getText: () => view.state.doc.toString(),
   replaceText: (text) => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } }),
   markSaved: () => JiuLi.saved(),
   setTheme: (dark) => {
     view.dispatch({ effects: theme.reconfigure(dark ? oneDark : []) });
+    installSearchStyles(dark, initial.accent);
     for (const element of [document.documentElement, document.body, document.getElementById("root")])
       element.style.background = dark ? "#282c34" : "#ffffff";
   },

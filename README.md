@@ -2,6 +2,17 @@
 
 JiuLi 框架的 Kotlin 与 Jetpack Compose 原生 Android 控制台。
 
+## 0.8.0 移动交互与实际面板联调
+
+- 终端新建会话改为获取真实运行操作锁，修复残留 `busy` 标记导致必须重进 App 的问题；等待期间可取消。框架停止、自然退出、输出异常和取消路径均清理忙碌状态。
+- 终端实现 Android 触摸回滚，保留最多 10000 行缓冲；新增回到底部、选择复制、选中复制和全选。选择模式使用可长按选字的文本层，输出继续保留在终端。调整字号直接更新现有终端，不再销毁 WebView 丢失视口。
+- 默认硬件绘制替代强制软件绘制，触摸滚动按动画帧合并。Shell 提示符、`ls`、Git 开启颜色，保留程序自身 ANSI，普通 Git 错误与警告补色。已存在目录的 Git 报错会提示使用更新或保留旧目录重新安装。
+- 插件重新安装先完成新仓库下载与校验，再将旧目录移入回收站，保留 `config`、`data`、`.env` 和顶层常用配置；下载失败不动旧安装，接替失败会还原。私有 HTTPS 仓库可独立填写用户名和访问密钥，仅在本次安装内存中使用，凭据经私有 stdin 传给 Git，不进入 URL、命令参数、普通偏好或输出日志。
+- 编辑器使用跟随主题配色的中文查找替换面板，支持上下匹配、全选匹配、单次/全部替换、大小写、全词及正则。支持真实双指捏合缩放：手势阶段只变换可见绘制层，松手后提交一次字号调整，不修改正文或撤回记录；也可用工具栏放大缩小。
+- 仪表盘目标按连接身份保存到本机设置，切页或重开 App 后保留“本机 / 具体远程连接”。启动与重启框架时，如果终端仍在运行，会显示“结束终端并启动”的确认提示；首页也直接展示启动错误。运行日志输入改为紧凑单行。
+- 消息列表、聊天双方及会话标题新增真实 QQ 头像与离线缓存。聊天按参考 App 调整为 14dp 气泡、头像/昵称/身份标签、分段时间、引用正文预览；支持点头像看资料、长按头像提及、向右滑动引用回复，以及加一复读，原有图片、表情库、转发、撤回、群管理等功能保留。
+- 使用插件 Git 导出的独立面板副本进行实际 HTTP/WebSocket/鉴权联调；配置、存储和 QQ 实例均为隔离测试数据，不读取或登录现有用户账号。可选的 `livePanel` 设备测试要求开发测试面板监听 18110，仅用于开发验证。
+
 ## 0.7.0 终端与管理扩展
 
 - 修复框架通过管道启动时 stdin 适配器没有启用的问题：启动注入框架支持的 `FORCE_TTY=1`。日志底部输入框发送框架指令，发送后有写入反馈；Shell 命令统一在独立 PTY 终端执行，环境概览直接打开终端，避免命令输出混进框架日志。INFO、MARK、DEBUG、TRACE、WARN、ERROR 按级别着色，不会把正文中的 `error-handler.js` 错判成错误日志。
@@ -84,6 +95,8 @@ Linux rootfs 和需要 POSIX 权限的运行文件保留在应用私有目录，
 ```bash
 adb shell am instrument -w -r com.hlz7.jiuli.test/com.hlz7.jiuli.protocol.MessageHistoryStoreInstrumentation
 adb shell am instrument -w -r -e features true com.hlz7.jiuli.test/com.hlz7.jiuli.protocol.MessageHistoryStoreInstrumentation
+# 可选：先启动独立测试面板（虚拟 QQ，18110），再验证真实面板接口
+adb shell am instrument -w -r -e livePanel true com.hlz7.jiuli.test/com.hlz7.jiuli.protocol.MessageHistoryStoreInstrumentation
 ```
 
 单元测试还覆盖富消息段与合并转发接口、密钥/媒体认证来源限制、代理 URL、ZIP 越界与取消、共享三方合并、协议收发、账号隔离、共享路径及 Unicode / 二进制 / 大小限制。FeatureInstrumentation 使用本地隔离文件验证编辑器实际附着窗口的可见代码、文件冲突、SQLite 防写/备份、真实 PTY 输入与取消、背景解码、无权限目录统计、更新源隔离与密钥加密，需要模拟器已安装运行环境。Windows 无符号链接创建权限时，对应 JVM 测试会跳过；Android 端仍验证符号链接拒绝。
