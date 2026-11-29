@@ -36,7 +36,15 @@ object AiKnowledge {
         KnowledgeNode("login", "框架 / 故障", "登录超时与协议连接", "messages",
             "登录失败先查协议进程、网络和代理。坏代理可能表现为 token 过期、验证码循环、启动卡住或握手超时。先读日志和配置、确认实际服务地址，再提出修改。不要把私有令牌打印或发到诊断上下文。"),
         KnowledgeNode("ai", "助手 / 使用", "独立 AI 与工具链", "assistant",
-            "助手独立保存模型接口、加密密钥、工作区与会话。兼容 OpenAI Chat Completions 格式的第三方接口；支持流式和多轮工具调用。工作区隔离文件权限；读取可直接运行，写文件、命令和版本操作逐次确认。新会话清空模型历史，不删除工作区文件。"),
+            "助手独立保存接口、加密密钥、渠道、工作区与会话；框架未安装或停止时仍可用。支持三种接口及流式工具调用，正常任务默认不限轮数。新会话清空模型上下文但保留旧会话与工作区文件。"),
+        KnowledgeNode("ai-providers", "助手 / 配置", "接口格式与连接预设", "ai_settings",
+            "助手右上角设置→接口与模型：可选Chat Completions、Responses原生、Anthropic Messages；支持按格式默认/Bearer/x-api-key认证、自定义请求头、模型列表与加密渠道。切换预设会清空旧密钥，需填写新渠道密钥。"),
+        KnowledgeNode("ai-permissions", "助手 / 配置", "权限和无限工具处理", "ai_settings",
+            "设置→权限与工具，或输入栏权限标签：只读诊断、逐次确认、工作区编辑、完全控制。工作区可覆盖全局权限。完全控制自动执行已启用操作，不代表安卓Root。正常任务默认不限轮数，可设置轮数与重复失败保护，随时点停止。"),
+        KnowledgeNode("ai-plans", "助手 / 任务", "计划、提问和后台命令", "assistant",
+            "update_plan展示进度，ask_user等待用户回答，session_search检索同工作区会话。run_command可background=true，使用command_result读取和cancel_command停止；输入栏加号→后台任务可看记录。框架命令使用Ubuntu；独立本机工作区使用Android Shell。"),
+        KnowledgeNode("warm-theme", "应用 / 设置", "暖纸工作台主题", "settings",
+            "设置→外观与动效→界面主题→暖纸工作台，使用米色背景、白色卡片和蓝色重点。可继续自定义配色、深浅模式和背景图；原液态玻璃主题仍可切回。"),
     )
     fun tree() = nodes.groupBy { it.branch }.entries.joinToString("\n") { (branch, items) ->
         "$branch\n" + items.joinToString("\n") { "  ${it.id} · ${it.title} → ${it.route}" }

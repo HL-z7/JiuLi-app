@@ -10,8 +10,8 @@ android {
         applicationId = "com.hlz7.jiuli"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.9.0"
+        versionCode = 10
+        versionName = "0.10.0"
         testInstrumentationRunner = "com.hlz7.jiuli.protocol.MessageHistoryStoreInstrumentation"
     }
     compileOptions {
@@ -19,6 +19,23 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures { compose = true }
+    // CI restores the existing certificate outside the checkout. No key or password is committed.
+    val signingStore = providers.environmentVariable("ANDROID_SIGNING_STORE_FILE").orNull
+    signingConfigs {
+        if (signingStore != null) {
+            create("distribution") {
+                storeFile = file(signingStore)
+                storePassword = providers.environmentVariable("ANDROID_SIGNING_STORE_PASSWORD").get()
+                keyAlias = providers.environmentVariable("ANDROID_SIGNING_KEY_ALIAS").get()
+                keyPassword = providers.environmentVariable("ANDROID_SIGNING_KEY_PASSWORD").get()
+            }
+        }
+    }
+    buildTypes {
+        release {
+            if (signingStore != null) signingConfig = signingConfigs.getByName("distribution")
+        }
+    }
     packaging {
         jniLibs {
             useLegacyPackaging = true

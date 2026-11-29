@@ -6,6 +6,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -31,6 +32,26 @@ fun AppearancePanel(appearance: Appearance, onChange: (Appearance) -> Unit) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) context.startActivity(Intent(context, BackgroundCropActivity::class.java).setData(uri).putExtra("image", uri.toString())
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+    }
+    Panel {
+        SectionHeading("界面主题", "玻璃透视与温暖纸感，两套独立配色")
+        ThemeDesign.entries.forEach { design ->
+            Surface(onClick = {
+                onChange(appearance.copy(design = design, glassEnabled = design == ThemeDesign.GLASS,
+                    theme = if (design == ThemeDesign.WARM) ThemeMode.LIGHT else appearance.theme,
+                    accentArgb = if (design == ThemeDesign.WARM) 0xFF0878C1 else 0xFF5261C9))
+            }, shape = RoundedCornerShape(16.dp),
+                color = if (appearance.design == design) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow) {
+                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(if (design == ThemeDesign.GLASS) Icons.Rounded.BlurOn else Icons.Rounded.WbSunny, null)
+                    Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                        Text(design.label, style = MaterialTheme.typography.titleSmall)
+                        Text(if (design == ThemeDesign.WARM) "米色画布 · 白色卡片 · 清爽蓝色重点" else "背景透视 · 柔和磨砂 · 悬浮导航", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (appearance.design == design) Icon(Icons.Rounded.CheckCircle, "当前主题", tint = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
     }
     Panel {
         SectionHeading("开屏与品牌", "九曜图标 · 独立背景 · 淡入上浮与渐隐衔接")

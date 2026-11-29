@@ -63,6 +63,20 @@ class ChatMedia private constructor(context: Context) {
             getJSONObject("data").put("_app_local", key)
         }
     }
+    suspend fun importAudio(uri: Uri): String = withContext(Dispatchers.IO) {
+        val bytes = app.contentResolver.openInputStream(uri)?.use { bounded(it, 10L * 1024 * 1024) } ?: error("无法读取语音")
+        require(bytes.size > 8) { "语音文件为空" }
+        val name = digest(bytes) + ".amr"
+        File(outgoing, name).writeBytes(bytes)
+        name
+    }
+    suspend fun recordSegment(key: String): JSONObject = withContext(Dispatchers.IO) {
+        val file = local(key)
+        require(file.isFile && file.length() <= 10L * 1024 * 1024)
+        MessageContent.segment("record", "file", "base64://" + Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)).apply {
+            getJSONObject("data").put("_app_local", key)
+        }
+    }
 
     suspend fun load(part: MessagePart, config: ProtocolConfig, image: Boolean = true, cacheOnly: Boolean = false,
                      directImage: Boolean = false): File = withContext(Dispatchers.IO) {

@@ -21,3 +21,19 @@ internal fun neutralDark() = darkColorScheme(
     surfaceVariant = Color(0xFF293247), onSurfaceVariant = Color(0xFFADB9D0),
     outline = Color(0xFF8794AF), outlineVariant = Color(0xFF3A465D),
 )
+
+internal fun warmColors(dark: Boolean) = if (dark) darkColorScheme(
+    background = Color(0xFF211D1B), onBackground = Color(0xFFF0E7DE),
+    surface = Color(0xFF2B2623), onSurface = Color(0xFFF0E7DE),
+    surfaceContainer = Color(0xFF342D28), surfaceContainerLow = Color(0xFF28221F),
+    surfaceContainerHigh = Color(0xFF40352D), surfaceContainerHighest = Color(0xFF4B3D33),
+    onSurfaceVariant = Color(0xFFC6B9AC), outline = Color(0xFFA29486), outlineVariant = Color(0xFF594C41),
+    tertiary = Color(0xFFF1B35E),
+) else lightColorScheme(
+    background = Color(0xFFF3EDE6), onBackground = Color(0xFF292A2D),
+    surface = Color(0xFFFFFDFC), onSurface = Color(0xFF292A2D),
+    surfaceContainer = Color(0xFFF4EEE7), surfaceContainerLow = Color(0xFFFAF7F3),
+    surfaceContainerHigh = Color(0xFFEDE2D6), surfaceContainerHighest = Color(0xFFE5D7C8),
+    onSurfaceVariant = Color(0xFF756D65), outline = Color(0xFFAD9E90), outlineVariant = Color(0xFFE2D7CC),
+    tertiary = Color(0xFF95601A),
+)

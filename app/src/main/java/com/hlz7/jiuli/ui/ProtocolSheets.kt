@@ -110,8 +110,10 @@ fun ProtocolEditor(initial: ProtocolConfig?, controller: ProtocolController, ind
     var menu by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
+    var discovering by remember { mutableStateOf(false) }
+    var accounts by remember { mutableStateOf<List<com.hlz7.jiuli.protocol.DiscoveredAccount>>(emptyList()) }
     val scope = rememberCoroutineScope()
-    AlertDialog(onDismissRequest = { if (!saving) onDismiss() }, icon = { Icon(Icons.Rounded.Cable, null) },
+    AlertDialog(onDismissRequest = { if (!saving) onDismiss() }, containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp, icon = { Icon(Icons.Rounded.Cable, null) },
         title = { Text(if (initial == null) "添加协议连接" else "编辑协议连接") },
         text = {
             Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
@@ -135,8 +137,25 @@ fun ProtocolEditor(initial: ProtocolConfig?, controller: ProtocolController, ind
                     supportingText = { Text("可选；接收实时事件时需要填写") }, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), shape = RoundedCornerShape(13.dp))
                 OutlinedTextField(selfId, { selfId = it }, Modifier.fillMaxWidth(), enabled = !saving,
-                    label = { Text("机器人 QQ 号") }, supportingText = { Text("用于按账号隔离本机消息记录") },
+                    label = { Text("机器人 QQ 号") }, supportingText = { Text(if (kind == ProtocolKind.ICQQ_WEB) "请读取服务端实际账号后选择，勿填写示例号码" else "用于按账号隔离本机消息记录") },
                     singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), shape = RoundedCornerShape(13.dp))
+                if (kind == ProtocolKind.ICQQ_WEB) {
+                    OutlinedButton(onClick = { scope.launch {
+                        discovering = true; error = null
+                        try {
+                            accounts = com.hlz7.jiuli.protocol.ProtocolDiscovery.accounts(ProtocolConfig(kind, base.trim(),
+                                accessToken = token.ifBlank { initial?.accessToken.orEmpty() }, allowLanHttp = allowHttp, selfId = selfId,
+                                allowPublicHttp = allowPublic))
+                            if (accounts.isEmpty()) error = "当前未发现账号，请先在协议端登录机器人"
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                        catch (failure: Exception) { error = failure.message }
+                        finally { discovering = false }
+                    } }, enabled = !discovering && !saving && base.isNotBlank()) { Text(if (discovering) "正在读取…" else "读取在线账号") }
+                    accounts.forEach { account ->
+                        FilterChip(selfId == account.id, { selfId = account.id; error = null }, { Text("${account.name} · ${account.id}${if (account.online) "" else "（离线）"}") })
+                    }
+                    Text("localhost 指当前手机；连接其他设备时填写其局域网 IP 或域名。", style = MaterialTheme.typography.bodySmall)
+                }
                 OutlinedTextField(token, { token = it }, Modifier.fillMaxWidth(), enabled = !saving,
                     label = { Text(if (initial == null) "访问令牌" else "新令牌（留空保持不变）") }, singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),

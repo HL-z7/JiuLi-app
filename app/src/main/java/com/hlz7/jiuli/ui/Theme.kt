@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 enum class ThemeMode(val label: String) { SYSTEM("跟随系统"), LIGHT("浅色"), DARK("深色") }
+enum class ThemeDesign(val label: String) { GLASS("液态玻璃"), WARM("暖纸工作台") }
 data class Appearance(val theme: ThemeMode = ThemeMode.SYSTEM, val reduceMotion: Boolean = false,
     val glassEnabled: Boolean = true, val accentArgb: Long = 0xFF5261C9,
     val glassOpacity: Float = 0.50f, val blurRadius: Float = 18f,
@@ -41,7 +42,7 @@ data class Appearance(val theme: ThemeMode = ThemeMode.SYSTEM, val reduceMotion:
     val compactLists: Boolean = true, val showAvatars: Boolean = true, val showPreviews: Boolean = true,
     val chatFontSize: Int = 14, val editorFontSize: Int = 14, val terminalFontSize: Int = 14,
     val editorWrap: Boolean = true, val editorTabSize: Int = 2,
-    val splashEnabled: Boolean = true, val splashBackgroundName: String? = null)
+    val splashEnabled: Boolean = true, val splashBackgroundName: String? = null, val design: ThemeDesign = ThemeDesign.GLASS)
 
 class AppearancePreferences(context: Context) {
     private val preferences = context.applicationContext.getSharedPreferences("appearance", Context.MODE_PRIVATE)
@@ -66,6 +67,7 @@ class AppearancePreferences(context: Context) {
         editorTabSize = preferences.getInt("editorTabSize", 2).coerceIn(2, 8),
         splashEnabled = preferences.getBoolean("splashEnabled", true),
         splashBackgroundName = preferences.getString("splashBackgroundName", null),
+        design = runCatching { ThemeDesign.valueOf(preferences.getString("design", "GLASS")!!) }.getOrDefault(ThemeDesign.GLASS),
     )
     private val mutable = MutableStateFlow(read())
     val state: StateFlow<Appearance> = mutable
@@ -82,7 +84,8 @@ class AppearancePreferences(context: Context) {
             .putBoolean("showPreviews", value.showPreviews).putInt("chatFontSize", value.chatFontSize)
             .putInt("editorFontSize", value.editorFontSize).putInt("terminalFontSize", value.terminalFontSize)
             .putBoolean("editorWrap", value.editorWrap).putInt("editorTabSize", value.editorTabSize)
-            .putBoolean("splashEnabled", value.splashEnabled).putString("splashBackgroundName", value.splashBackgroundName).apply()
+            .putBoolean("splashEnabled", value.splashEnabled).putString("splashBackgroundName", value.splashBackgroundName)
+            .putString("design", value.design.name).apply()
         mutable.value = value
     }
 }
@@ -107,18 +110,19 @@ fun JiuLiTheme(appearance: Appearance, content: @Composable () -> Unit) {
     val rawAccent = Color(appearance.accentArgb.toInt())
     val accent = if (dark && rawAccent.luminance() < 0.25f) lerp(rawAccent, Color.White, 0.38f) else rawAccent
     val context = LocalContext.current
-    val backdrop = appearance.glassEnabled || appearance.backgroundName != null
+    val glass = appearance.glassEnabled && appearance.design == ThemeDesign.GLASS
+    val backdrop = glass || appearance.backgroundName != null
     val tokens = remember(appearance.glassOpacity, appearance.blurRadius, appearance.glassEnabled, appearance.blurCards) {
         GlassTokens(glassOpacity = if (appearance.glassEnabled) appearance.glassOpacity else 0.96f,
             fallbackOpacity = 0.98f, blurRadius = appearance.blurRadius.dp, blurCards = appearance.blurCards,
             floatDistance = 0.dp, gap = 4.dp, outerMargin = 10.dp, iconSize = 20.dp)
     }
     CompositionLocalProvider(LocalMotionEnabled provides !appearance.reduceMotion, LocalDarkTheme provides dark,
-        LocalGlassEnabled provides appearance.glassEnabled, LocalBackdropEnabled provides backdrop, LocalAppearance provides appearance) {
+        LocalGlassEnabled provides glass, LocalBackdropEnabled provides backdrop, LocalAppearance provides appearance) {
         MaterialTheme(
-            colorScheme = (if (dark) neutralDark() else neutralLight()).let { it.copy(primary = accent,
+            colorScheme = (if (appearance.design == ThemeDesign.WARM) warmColors(dark) else if (dark) neutralDark() else neutralLight()).let { it.copy(primary = accent,
                 onPrimary = if (accent.luminance() > 0.179f) Color.Black else Color.White,
-                secondary = accent, tertiary = accent,
+                secondary = accent, tertiary = if (appearance.design == ThemeDesign.WARM) it.tertiary else accent,
                 secondaryContainer = lerp(accent, it.background, 0.90f), onSecondaryContainer = it.onSurface,
                 tertiaryContainer = lerp(accent, it.background, 0.90f), onTertiaryContainer = it.onSurface,
                 primaryContainer = lerp(accent, it.background, 0.84f), onPrimaryContainer = it.onSurface) },
@@ -131,7 +135,7 @@ fun JiuLiTheme(appearance: Appearance, content: @Composable () -> Unit) {
                 bodySmall = typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 18.sp),
             ),
             content = {
-                if (backdrop) LiquidGlassTheme(darkTheme = dark, accent = accent, tokens = tokens,
+                if (backdrop && appearance.design == ThemeDesign.GLASS) LiquidGlassTheme(darkTheme = dark, accent = accent, tokens = tokens,
                     motionEnabled = !appearance.reduceMotion && appearance.glassEnabled, animateBackground = appearance.animateBackground, blurEnabled = appearance.glassEnabled && appearance.blurRadius > 0f, backgroundLayer = {
                         val name = appearance.backgroundName
                         if (name != null && name.matches(Regex("[a-fA-F0-9-]+\\.jpg"))) {
@@ -141,7 +145,14 @@ fun JiuLiTheme(appearance: Appearance, content: @Composable () -> Unit) {
                             Box(Modifier.fillMaxSize().background((if (dark) Color(0xFF0F1428) else Color(0xFFF6F8FF)).copy(alpha = 0.35f)))
                         }
                     }) { content() }
-                else content()
+                else if (appearance.backgroundName != null) Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                    val name = appearance.backgroundName
+                    if (name.matches(Regex("[a-fA-F0-9-]+\\.jpg"))) AsyncImage(
+                        model = ImageRequest.Builder(context).data(File(context.filesDir, "backgrounds/$name")).size(1200, 2400).build(),
+                        imageLoader = ChatMedia.get(context).imageLoader, contentDescription = null, contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize().alpha(appearance.backgroundStrength * .5f))
+                    content()
+                } else content()
             },
         )
     }

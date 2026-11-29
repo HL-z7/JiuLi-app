@@ -2,6 +2,17 @@
 
 JiuLi 框架的 Kotlin 与 Jetpack Compose 原生 Android 控制台。
 
+## 0.10.0 原生接口、权限与暖纸主题
+
+- 助手 Markdown 改为原生分块渲染，支持表格横向查看、标题、引用、任务列表、链接、行内代码与代码高亮/复制；长回复使用末尾锚点跟随，拖动查看历史时暂停跟随。
+- 接入 Chat Completions、Responses、Anthropic Messages 三种格式，包含普通/流式文本、工具参数增量、工具结果回传及原生思考签名保留。支持默认/Bearer/x-api-key/无鉴权、自定义请求头、输出长度、上下文预算与字体。
+- 提供连接预设及加密渠道管理。预设填写密钥后从服务端读取实际模型，避免固化过时模型名；切换预设会清空旧渠道密钥和私有请求头，切换已保存渠道不会提高工具权限。
+- 权限分为只读诊断、逐次确认、工作区编辑、完全控制。工作区可覆盖全局权限；完全控制自动执行已启用的文件和命令工具，仍受 Android 文件授权、工作区路径校验和并发修改检查约束。
+- 默认不限制工具轮数，可选自定义轮数和重复失败保护。新增搜索、新建文件/目录、精确替换、网页阅读、任务计划、向用户提问、同工作区会话检索、后台命令及结果/取消、回收站恢复和数据库备份等工具，共33种。后台命令历史加密保存，框架命令使用 Ubuntu，独立本机工作区可使用 Android Shell；SAF 目录使用文件工具。
+- 聊天输入区重新实现普通消息/消息段两种模式、图片与提及快捷键、表情面板、拍照、录音附件、搜索/群文件等入口；支持批量选择最多9张图片（合计20MB）、本地备注与长按会话操作。拍照/录音需要设备相机/麦克风支持，实际发送能力取决于协议端。
+- 新增「暖纸工作台」主题：米色画布、白色卡片、蓝色重点、暖色代码高亮与独立导航样式，可在外观设置切换，保留原玻璃主题。
+- icqq-web 连接支持读取服务端账号后点选，避免把示例 QQ 号当成实际机器人；编辑连接弹窗改用中性主题表面色。
+
 ## 0.9.0 独立助手与浮动工作区
 
 - 底部导航覆盖在页面之上，列表可滑过导航背后；Haze 采样页面内容形成磨砂，并保留末项滚动空间。支持在导航栏横向拖动切换，键盘弹出时隐藏。Android 12 以下保留高不透明度降级。
@@ -101,6 +112,16 @@ Linux rootfs 和需要 POSIX 权限的运行文件保留在应用私有目录，
 ```
 
 调试 APK：`app/build/outputs/apk/debug/app-debug.apk`。
+
+## GitHub 自动构建与发版
+
+`.github/workflows/android.yml` 在 PR 上执行 JVM 测试、Lint、调试 APK 和设备测试 APK 的编译，并保留报告。设备测试 APK 编译不代表云端执行了模拟器测试。
+
+推送 `main` 的应用、Gradle、运行时或工作流变更后，检查通过即自动构建签名 Release APK、校验 APK 签名，并发布 GitHub Release，附件包含 `JiuLi-<版本>.apk`、对应 `.apk.sha256` 和 `release.json`。仅改 README 等文档不会重复发版。未发布的 `versionName` 沿用；版本已有标签时自动增加 patch 和 `versionCode`，构建成功后由机器人提交版本号并原子推送版本提交与标签。也可在 Actions → Android build and release → Run workflow 选择 patch / minor / major。版本号和 Android 版本代码必须超过所有已发布版本。失败重跑复用同一发布版本，已发布版本不覆盖。
+
+签名使用四个仓库 Actions Secrets：`ANDROID_SIGNING_STORE_BASE64`、`ANDROID_SIGNING_STORE_PASSWORD`、`ANDROID_SIGNING_KEY_ALIAS`、`ANDROID_SIGNING_KEY_PASSWORD`。密钥只在发布任务的临时目录恢复，任务结束移除；PR 不读取签名 Secrets。当前发行证书沿用此前本机构建的证书，保证已有安装可覆盖更新；应备份原始 keystore，更换证书会影响直接升级。仓库仍为私有，下载和 App 内检查更新需要能访问此仓库的 GitHub 凭据。
+
+流程默认只读权限，仅发布任务拥有仓库内容写权限，不需要额外 PAT。机器人版本提交由 `GITHUB_TOKEN` 推送，在当前流程完成发布，不依赖另一次 push/tag 事件。并发推进主分支时旧任务会拒绝发布，由更新的任务接续。Action 固定提交 SHA，Dependabot 每周检查 Actions 更新。
 
 在已启动的 Android 模拟器上安装 App 与测试 APK 后，运行目录边界、符号链接拒绝、AES-GCM / SQLite 持久化、账号隔离、消息去重、清理及密文篡改验证：
 

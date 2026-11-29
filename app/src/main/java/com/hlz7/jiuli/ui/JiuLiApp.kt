@@ -194,7 +194,7 @@ fun JiuLiApp(runtime: RuntimeManager, protocols: ProtocolController, appearance:
             ) { insets ->
                 val showNavigation = !wide && !detail && !contentFocused &&
                     WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) == 0
-                val clearance = if (showNavigation) 86.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() else 0.dp
+                val clearance = if (showNavigation) 72.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() else 0.dp
                 Box(Modifier.padding(insets).consumeWindowInsets(insets).fillMaxSize()) {
                     Box(Modifier.fillMaxSize().hazeSource(navigationSource).then(entranceMotion(page))) {
                         CompositionLocalProvider(LocalNavigationClearance provides clearance) {
@@ -228,7 +228,8 @@ fun JiuLiApp(runtime: RuntimeManager, protocols: ProtocolController, appearance:
                         }
                     }
                     if (showNavigation) Box(Modifier.align(Alignment.BottomCenter)) {
-                        if (glass) CompositionLocalProvider(com.hlz7.jiuli.ui.glass.LocalGlassSource provides navigationSource) {
+                        if (appearance.design == ThemeDesign.WARM) WarmNavigation(page, ::navigate)
+                        else if (glass) CompositionLocalProvider(com.hlz7.jiuli.ui.glass.LocalGlassSource provides navigationSource) {
                             GlassBottomBar(Page.entries.map { GlassNavItem(it.title, it.icon) }, page.ordinal, { navigate(Page.entries[it]) })
                         } else NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                             Page.entries.forEach { item -> NavigationBarItem(page == item, { navigate(item) },

@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -59,6 +60,9 @@ fun AiScreen(protocols: ProtocolController, onNavigate: (String) -> Unit) {
     var settings by remember { mutableStateOf(false) }
     var workspaces by remember { mutableStateOf(false) }
     var knowledge by remember { mutableStateOf(false) }
+    var permissions by remember { mutableStateOf(false) }
+    var allowFull by remember { mutableStateOf(false) }
+    var showJobs by remember { mutableStateOf(false) }
     var rename by remember { mutableStateOf<AiSession?>(null) }
     var deleting by remember { mutableStateOf<AiSession?>(null) }
     var editWorkspace by remember { mutableStateOf<AiWorkspace?>(null) }
@@ -67,6 +71,7 @@ fun AiScreen(protocols: ProtocolController, onNavigate: (String) -> Unit) {
     var uiError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val list = rememberLazyListState()
+    val dragging by list.interactionSource.collectIsDraggedAsState()
     val shownMessages = if (state.busy && state.inProgress.isNotBlank()) state.inProgress else current?.messages ?: "[]"
     val rows = remember(shownMessages) { val data = JSONArray(shownMessages)
         (0 until data.length()).map { data.getJSONObject(it) } }
@@ -102,13 +107,18 @@ fun AiScreen(protocols: ProtocolController, onNavigate: (String) -> Unit) {
             catch (failure: Exception) { uiError = failure.message }
         }
     }
-    LaunchedEffect(state.route) { state.route?.let { agent.routeHandled(); onNavigate(it) } }
+    LaunchedEffect(state.route, state.busy) {
+        if (!state.busy) state.route?.let { route ->
+            agent.routeHandled()
+            if (route == "ai_settings") settings = true else onNavigate(route)
+        }
+    }
     var follow by remember { mutableStateOf(true) }
     LaunchedEffect(current?.id) { follow = true }
-    LaunchedEffect(rows.size, state.live) {
-        if (follow && list.layoutInfo.totalItemsCount > 0) list.scrollToItem(list.layoutInfo.totalItemsCount - 1)
+    LaunchedEffect(rows.size, state.live, state.thinking) {
+        if (follow) list.scrollToItem(rows.size + (if (rows.isEmpty()) 1 else 0) + (if (state.busy) 1 else 0))
     }
-    LaunchedEffect(list.isScrollInProgress) { if (list.isScrollInProgress) follow = !list.canScrollForward }
+    LaunchedEffect(dragging) { if (dragging) follow = false else if (!list.canScrollForward) follow = true }
     Column(Modifier.fillMaxSize()) {
         WorkspaceHeader("JiuLi 助手", "${workspace.name} · ${archive.settings.model.ifBlank { "配置模型后开始" }}") {
             IconButton(onClick = { drawer = true }) { Icon(Icons.Rounded.Forum, "AI 会话记录") }
@@ -117,7 +127,13 @@ fun AiScreen(protocols: ProtocolController, onNavigate: (String) -> Unit) {
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .4f))
         if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-        (uiError ?: state.error)?.let { ErrorNotice(it, Modifier.padding(12.dp)) }
+        (uiError ?: state.error)?.let {
+            ErrorNotice(it, Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                if (!state.busy && rows.any { row -> row.optString("role") == "user" }) TextButton(agent::retry) { Text("重新处理") }
+                TextButton({ uiError = null; agent.clearError() }) { Text("关闭提示") }
+            }
+        }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(18.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)) {
@@ -152,12 +168,13 @@ fun AiScreen(protocols: ProtocolController, onNavigate: (String) -> Unit) {
                                 modifier = Modifier.widthIn(max = 340.dp)) { SelectionContainer { Text(text, Modifier.padding(14.dp)) } }
                         }
                         "assistant" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            row.optString("_thinking").takeIf { it.isNotBlank() }?.let { thought -> AiThinking(thought) }
                             if (text.isNotBlank()) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
                                     Text("JiuLi", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                                 }
-                                AiMarkdown(text, copy)
+                                MarkdownContent(text, copy, archive.settings.responseFontSize)
                                 Row {
                                     IconButton(onClick = { copy(text) }, modifier = Modifier.size(32.dp)) { Icon(Icons.Rounded.ContentCopy, "复制 AI 回复", Modifier.size(16.dp)) }
                                     if (index == rows.lastIndex && !state.busy) IconButton(onClick = agent::retry, modifier = Modifier.size(32.dp)) {
@@ -176,46 +193,31 @@ fun AiScreen(protocols: ProtocolController, onNavigate: (String) -> Unit) {
                 }
                 if (state.busy) item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (state.live.isNotBlank()) AiMarkdown(state.live, copy)
+                        if (state.thinking.isNotBlank()) AiThinking(state.thinking)
+                        if (state.live.isNotBlank()) MarkdownContent(state.live, copy, archive.settings.responseFontSize)
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
                             Text(state.status, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                         }
                     }
                 }
+                item(key = "reply-end") { Spacer(Modifier.height(1.dp)) }
             }
             if (list.canScrollForward) SmallFloatingActionButton(onClick = {
                 follow = true; scope.launch { list.animateScrollToItem((list.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)) }
             }, modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp)) { Icon(Icons.Rounded.KeyboardArrowDown, "查看最新 AI 内容") }
         }
-        Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = .82f), shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)) {
-            Column(Modifier.imePadding().padding(horizontal = 12.dp, vertical = 6.dp).padding(bottom = LocalNavigationClearance.current)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { if (current == null) agent.newSession(workspace.id) else workspaces = true }, enabled = !state.busy) {
-                        Icon(Icons.Rounded.FolderOpen, null, Modifier.size(15.dp)); Spacer(Modifier.width(5.dp)); Text(workspace.name, maxLines = 1)
-                    }
-                    Spacer(Modifier.weight(1f))
-                    IconButton(onClick = { logPicker.launch(arrayOf("text/*", "application/json", "application/octet-stream")) }, enabled = !state.busy) {
-                        Icon(Icons.Rounded.AttachFile, "附加错误日志或文本文件", Modifier.size(20.dp))
-                    }
-                    IconButton(onClick = { knowledge = true }) { Icon(Icons.Rounded.AccountTree, "AI 功能知识树", Modifier.size(20.dp)) }
-                    IconButton(onClick = { agent.newSession(workspace.id) }, enabled = !state.busy) { Icon(Icons.Rounded.Add, "新建 AI 会话") }
-                }
-                Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(draft, { draft = it }, Modifier.weight(1f), maxLines = 6, shape = RoundedCornerShape(18.dp),
-                        placeholder = { Text("描述问题，或粘贴错误日志…") })
-                    FilledIconButton(onClick = {
-                        if (state.busy) agent.cancel() else {
-                            if (current == null) agent.newSession(workspace.id)
-                            follow = true; agent.send(draft)
-                            if (agent.state.value.busy) { draft = ""; uiError = null }
-                        }
-                    }, enabled = !state.loading && (state.busy || draft.isNotBlank())) {
-                        Icon(if (state.busy) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.Send, if (state.busy) "停止 AI 处理" else "发送给 AI")
-                    }
-                }
-            }
-        }
+        AiComposer(draft, { draft = it }, workspace.name, workspace.permission ?: archive.settings.permission,
+            state.busy, !state.loading, send = {
+                try {
+                    archive.settings.validate()
+                    if (current == null) agent.newSession(workspace.id)
+                    follow = true; agent.send(draft)
+                    if (agent.state.value.busy) { draft = ""; uiError = null }
+                } catch (failure: Exception) { uiError = failure.message }
+            }, stop = agent::cancel, chooseWorkspace = { workspaces = true }, choosePermission = { permissions = true },
+            attach = { logPicker.launch(arrayOf("text/*", "application/json", "application/octet-stream")) },
+            knowledge = { knowledge = true }, newSession = { agent.newSession(workspace.id) }, jobs = { showJobs = true })
     }
     if (settings) AiSettingsDialog(archive.settings, agent, { settings = false })
     if (drawer) ModalBottomSheet(onDismissRequest = { drawer = false }) {
@@ -283,7 +285,34 @@ fun AiScreen(protocols: ProtocolController, onNavigate: (String) -> Unit) {
         text = { Text("删除“${item.title}”的本机 AI 历史。工作区文件保留。") },
         confirmButton = { TextButton(onClick = { agent.delete(item.id); deleting = null }) { Text("删除") } },
         dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } }) }
-    if (knowledge) KnowledgeDialog({ knowledge = false }, { route -> knowledge = false; onNavigate(route) })
+    if (knowledge) KnowledgeDialog({ knowledge = false }, { route -> knowledge = false; if (route == "ai_settings") settings = true else onNavigate(route) })
+    state.question?.let { question ->
+        var answer by remember(question) { mutableStateOf("") }
+        ModalBottomSheet(onDismissRequest = agent::cancel) {
+            Column(Modifier.fillMaxWidth().imePadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("助手需要补充信息", style = MaterialTheme.typography.titleLarge)
+                Text(question.text)
+                question.options.forEach { option -> OutlinedButton({ question.response.complete(option) }, Modifier.fillMaxWidth()) { Text(option) } }
+                OutlinedTextField(answer, { answer = it }, Modifier.fillMaxWidth(), label = { Text("或填写自己的回答") }, maxLines = 5)
+                Button({ question.response.complete(answer.take(4000)) }, Modifier.fillMaxWidth(), enabled = answer.isNotBlank()) { Text("回答并继续") }
+            }
+        }
+    }
+    if (showJobs) AiJobsSheet({ showJobs = false })
+    if (permissions) ModalBottomSheet(onDismissRequest = { permissions = false }) {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("${workspace.name} · 权限", style = MaterialTheme.typography.titleLarge)
+            PermissionChoices(workspace.permission ?: archive.settings.permission) { mode ->
+                if (mode == AiPermission.FULL) allowFull = true
+                else { agent.workspace(workspace.copy(permission = mode)); permissions = false }
+            }
+            TextButton({ agent.workspace(workspace.copy(permission = null)); permissions = false }) { Text("跟随全局权限") }
+        }
+    }
+    if (allowFull) AlertDialog(onDismissRequest = { allowFull = false }, title = { Text("授予完全控制权限？") },
+        text = { Text("当前工作区的文件、配置和命令工具将自动执行。可随时停止，并可在工具记录查看执行内容。") },
+        confirmButton = { TextButton({ agent.workspace(workspace.copy(permission = AiPermission.FULL)); allowFull = false; permissions = false }) { Text("授予完全控制") } },
+        dismissButton = { TextButton({ allowFull = false }) { Text("取消") } })
     state.approval?.let { approval ->
         Dialog(onDismissRequest = { approval.response.complete(false) }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Surface(Modifier.fillMaxWidth().fillMaxHeight(.86f).padding(12.dp), shape = RoundedCornerShape(24.dp)) {
@@ -314,6 +343,20 @@ private fun AiToolRow(call: JSONObject, result: String, copy: (String) -> Unit) 
                 Text(if (result.contains("\"error\"")) "失败" else if (result.isBlank()) "处理中" else "完成", style = MaterialTheme.typography.labelSmall)
                 Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, Modifier.size(16.dp))
             }
+            if (fn.optString("name") == "update_plan") {
+                val steps = remember(fn.optString("arguments")) { runCatching { JSONObject(fn.getString("arguments")).getJSONArray("steps") }.getOrNull() }
+                if (steps != null) Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    repeat(minOf(steps.length(), 8)) { index ->
+                        val step = steps.getJSONObject(index)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(if (step.optString("status") == "completed") Icons.Rounded.CheckCircle else if (step.optString("status") == "in_progress") Icons.Rounded.PlayCircleOutline else Icons.Rounded.RadioButtonUnchecked,
+                                null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                            Text(step.optString("title"), style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    if (steps.length() > 8) Text("共${steps.length()}步，展开查看全部", style = MaterialTheme.typography.labelSmall)
+                }
+            }
             AnimatedVisibility(expanded) { Column(Modifier.padding(12.dp)) {
                 SelectionContainer { Text("参数\n${fn.optString("arguments")}\n\n结果\n${result.ifBlank { "等待结果" }}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace) }
                 TextButton(onClick = { copy(result) }) { Text("复制结果") }
@@ -323,30 +366,14 @@ private fun AiToolRow(call: JSONObject, result: String, copy: (String) -> Unit) 
 }
 
 @Composable
-private fun AiMarkdown(text: String, copy: (String) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        text.split("```").forEachIndexed { index, block ->
-            if (index % 2 == 1) {
-                val code = block.substringAfter('\n', block).trimEnd()
-                Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .65f), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(12.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(block.substringBefore('\n').take(25), Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
-                            IconButton(onClick = { copy(code) }, Modifier.size(28.dp)) { Icon(Icons.Rounded.ContentCopy, "复制代码", Modifier.size(15.dp)) }
-                        }
-                        SelectionContainer { Text(code, Modifier.horizontalScroll(rememberScrollState()), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace) }
-                    }
-                }
-            } else if (block.isNotBlank()) SelectionContainer { Text(buildAnnotatedString {
-                val normalized = block.trim().replace(Regex("(?m)^#{1,6} "), "").replace(Regex("(?m)^[-*] "), "• ")
-                var from = 0
-                Regex("\\*\\*(.+?)\\*\\*").findAll(normalized).forEach {
-                    append(normalized.substring(from, it.range.first)); pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
-                    append(it.groupValues[1]); pop(); from = it.range.last + 1
-                }
-                append(normalized.substring(from))
-            }, style = MaterialTheme.typography.bodyLarge) }
+private fun AiThinking(thought: String) {
+    var expanded by remember { mutableStateOf(false) }
+    Column {
+        TextButton({ expanded = !expanded }) {
+            Icon(Icons.Rounded.Psychology, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
+            Text(if (expanded) "收起思考过程" else "查看思考过程", style = MaterialTheme.typography.labelMedium)
         }
+        AnimatedVisibility(expanded) { SelectionContainer { Text(thought, Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) } }
     }
 }
 
@@ -370,55 +397,4 @@ private fun KnowledgeDialog(dismiss: () -> Unit, navigate: (String) -> Unit) {
             }
         } }
     }
-}
-
-@Composable
-private fun AiSettingsDialog(initial: AiSettings, agent: AiAgent, dismiss: () -> Unit) {
-    var settings by remember { mutableStateOf(initial) }
-    var models by remember { mutableStateOf<List<String>>(emptyList()) }
-    var busy by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-    Dialog(dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { Column(Modifier.safeDrawingPadding().imePadding()) {
-            WorkspaceHeader("AI 接口设置", "兼容 Chat Completions 的第三方服务") { IconButton(dismiss) { Icon(Icons.Rounded.Close, "关闭 AI 设置") } }
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Panel {
-                    Text("模型服务", style = MaterialTheme.typography.titleMedium)
-                    OutlinedTextField(settings.endpoint, { settings = settings.copy(endpoint = it) }, Modifier.fillMaxWidth(), label = { Text("API 地址") }, placeholder = { Text("https://你的接口/v1") }, singleLine = true)
-                    OutlinedTextField(settings.key, { settings = settings.copy(key = it) }, Modifier.fillMaxWidth(), label = { Text("API 密钥（本机加密）") },
-                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), singleLine = true)
-                    OutlinedTextField(settings.model, { settings = settings.copy(model = it) }, Modifier.fillMaxWidth(), label = { Text("模型 ID") }, singleLine = true)
-                    OutlinedButton(onClick = { scope.launch {
-                        busy = true; message = null
-                        try { models = agent.models(settings); message = "连接成功，获取 ${models.size} 个模型" }
-                        catch (cancelled: CancellationException) { throw cancelled }
-                        catch (failure: Exception) { message = failure.message }
-                        finally { busy = false }
-                    } }, enabled = !busy) { Text(if (busy) "正在测试…" else "测试连接并读取模型") }
-                    if (models.isNotEmpty()) Column(Modifier.heightIn(max = 160.dp).verticalScroll(rememberScrollState())) {
-                        models.forEach { model -> TextButton(onClick = { settings = settings.copy(model = model) }) { Text(model) } }
-                    }
-                    message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                    Text("地址可填写 /v1 根地址或完整 /chat/completions 路径。模型列表接口不可用时，可直接填写模型 ID 保存。", style = MaterialTheme.typography.bodySmall)
-                }
-                Panel {
-                    AiToggle("流式回复", settings.streaming) { settings = settings.copy(streaming = it) }
-                    AiToggle("工具链调用", settings.tools) { settings = settings.copy(tools = it) }
-                    AiToggle("允许本机／局域网 HTTP", settings.allowLanHttp) { settings = settings.copy(allowLanHttp = it) }
-                    Text("不支持 function calling 的接口可关闭工具链，仅进行对话。密钥只发送到你填写的接口，不跟随重定向。", style = MaterialTheme.typography.bodySmall)
-                    Text("每次最多 ${settings.rounds} 轮工具处理", style = MaterialTheme.typography.labelLarge)
-                    Slider(settings.rounds.toFloat(), { settings = settings.copy(rounds = it.toInt()) }, valueRange = 1f..16f, steps = 14)
-                    OutlinedTextField(settings.instructions, { settings = settings.copy(instructions = it) }, Modifier.fillMaxWidth(), label = { Text("全局回复偏好") }, minLines = 3, maxLines = 6)
-                }
-            }
-            Button(onClick = { try { agent.configure(settings); dismiss() } catch (failure: Exception) { message = failure.message } },
-                modifier = Modifier.fillMaxWidth().padding(16.dp), enabled = !busy) { Text("保存 AI 配置") }
-        } }
-    }
-}
-
-@Composable
-private fun AiToggle(label: String, checked: Boolean, change: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Text(label, Modifier.weight(1f)); Switch(checked, change) }
 }

@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicInteger
 /** Local HTTP fixture only. No external model, QQ endpoint, or user API key. */
 class AiChecks(private val owner: Instrumentation) {
     private val app get() = owner.targetContext
-    fun run(): Unit = runBlocking {
+    fun run(useFramework: Boolean = true): Unit = runBlocking {
         val nonce = UUID.randomUUID().toString()
         val workspace = AiWorkspace("test-$nonce", "独立 AI 测试")
         val directory = File(app.filesDir, "ai-workspaces/${workspace.id}").apply { mkdirs() }
@@ -34,10 +34,11 @@ class AiChecks(private val owner: Instrumentation) {
             val tools = AiTools(app, ProtocolController.get(app))
             val commandArgs = JSONObject().put("command", "printf 'ai-command-ok\\n'; pwd").put("directory", "plugins")
             check(runCatching { tools.execute(workspace, "run_command", commandArgs) }.isFailure)
-            val framework = AiWorkspace("framework", "JiuLi", framework = true)
-            val commandOutput = tools.execute(framework, "run_command", commandArgs)
-            check(commandOutput.contains("exit=0") && commandOutput.contains("ai-command-ok") && commandOutput.contains("/root/jiuli/plugins"))
-            val command = launch(Dispatchers.IO) { tools.execute(framework, "run_command", JSONObject().put("command", "sleep 30")) }
+            val commandWorkspace = if (useFramework) AiWorkspace("framework", "JiuLi", framework = true) else workspace
+            if (!useFramework) commandArgs.put("directory", "")
+            val commandOutput = JSONObject(tools.execute(commandWorkspace, "run_command", commandArgs))
+            check(commandOutput.getInt("exit") == 0 && commandOutput.getString("output").contains("ai-command-ok"))
+            val command = launch(Dispatchers.IO) { tools.execute(commandWorkspace, "run_command", JSONObject().put("command", "sleep 30")) }
             delay(400)
             withTimeout(5000) { command.cancelAndJoin() }
             check(!RuntimeManager.get(app).state.value.busy) { "AI 命令取消后运行锁未释放" }
@@ -48,6 +49,18 @@ class AiChecks(private val owner: Instrumentation) {
             check(runCatching { files.read(workspace, "outside.txt") }.isFailure)
             java.nio.file.Files.delete(link.toPath())
             check(runCatching { files.write(workspace, "fixture.txt", "bad", "stale") }.isFailure)
+            files.create(workspace, "created", directory = true)
+            files.create(workspace, "created/example.txt", "one\nneedle\nthree")
+            check(runCatching { files.create(workspace, "created/example.txt", "overwrite") }.isFailure)
+            val revision = RuntimeFiles.hash(files.read(workspace, "created/example.txt"))
+            tools.execute(workspace, "patch_file", JSONObject().put("path", "created/example.txt").put("revision", revision).put("find", "needle").put("replace", "replacement"))
+            check(files.read(workspace, "created/example.txt").contains("replacement"))
+            val search = JSONObject(tools.execute(workspace, "search_files", JSONObject().put("query", "replacement")))
+            check(search.getJSONArray("matches").objects().any { it.optString("path") == "created/example.txt" }) { "搜索结果无目标文件：$search" }
+            val background = JSONObject(tools.execute(workspace, "run_command", JSONObject().put("command", "sleep 15").put("background", true)))
+            tools.execute(workspace, "cancel_command", JSONObject().put("id", background.getString("id")))
+            val cancelled = JSONObject(tools.execute(workspace, "command_result", JSONObject().put("id", background.getString("id")).put("wait_seconds", 5)))
+            check(cancelled.getString("state") == "cancelled")
             val requests = AtomicInteger()
             FixtureServer { request ->
                 val history = request.getJSONArray("messages")
@@ -101,6 +114,8 @@ class AiChecks(private val owner: Instrumentation) {
                 check(!plain.contains("fixture-only-key") && !plain.contains("original") && !plain.contains("first repair"))
                 val loaded = AiStore(app, stateName).load()
                 check(loaded.settings.key == "fixture-only-key" && loaded.sessions.single().messages == session.messages)
+                check(stateFile.renameTo(File(stateFile.path + ".bak")))
+                check(AiStore(app, stateName).load().sessions.single().messages == session.messages) { "原子保存中断后未恢复备份" }
                 val modified = plain.toCharArray().apply { this[lastIndex - 3] = if (this[lastIndex - 3] == 'A') 'B' else 'A' }
                 stateFile.writeText(String(modified))
                 check(runCatching { AiStore(app, stateName).load() }.isFailure) { "加密状态被篡改后未拒绝" }
@@ -119,7 +134,7 @@ class AiChecks(private val owner: Instrumentation) {
         JSONObject().put("role", "assistant").put("content", "").put("tool_calls", JSONArray().put(JSONObject().put("id", id).put("type", "function")
             .put("function", JSONObject().put("name", name).put("arguments", args.toString())))))))
 
-    private class FixtureServer(private val handler: (JSONObject) -> JSONObject) : AutoCloseable {
+    internal class FixtureServer(private val handler: (JSONObject) -> JSONObject) : AutoCloseable {
         private val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         val port get() = server.localPort
         private val thread = Thread {

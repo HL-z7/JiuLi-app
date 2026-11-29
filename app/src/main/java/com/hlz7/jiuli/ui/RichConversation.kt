@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -68,6 +69,9 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
     var faces by remember { mutableStateOf(false) }
     var expandedComposer by rememberSaveable { mutableStateOf(false) }
     var rawComposer by remember { mutableStateOf(false) }
+    var voice by remember { mutableStateOf(false) }
+    var audioKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var cameraFile by remember { mutableStateOf<java.io.File?>(null) }
     var rawDraft by rememberSaveable { mutableStateOf("""[{"type":"text","data":{"text":""}}]""") }
     var newBelow by remember(openId) { mutableIntStateOf(0) }
     var lastCount by remember(openId) { mutableIntStateOf(0) }
@@ -84,22 +88,37 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
         if (messages.isNotEmpty()) {
             val closeToBottom = (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= list.layoutInfo.totalItemsCount - 3
             if (firstScroll || closeToBottom || messages.last().isOutgoing) {
-                if (firstScroll || !motion) list.scrollToItem(messages.lastIndex) else list.animateScrollToItem(messages.lastIndex)
+                if (firstScroll || !motion) list.scrollToItem(messages.size) else list.animateScrollToItem(messages.size)
                 firstScroll = false
                 newBelow = 0
             } else if (messages.size > lastCount) newBelow += messages.size - lastCount
             lastCount = messages.size
         }
     }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) scope.launch {
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        if (uris.isNotEmpty()) scope.launch {
             try {
                 check(selectingImageFor == (controller.state.value.historyProfileKey to controller.state.value.selected?.id)) { "会话已切换，请重新选择图片" }
-                check(attachments.size < 3) { "每条消息最多附带 3 张图片" }
-                attachments = attachments + media.importImage(uri)
+                check(attachments.size < 9) { "每条消息最多附带9张图片" }
+                for (uri in uris.take(9 - attachments.size)) {
+                    val key = media.importImage(uri)
+                    check(selectingImageFor == (controller.state.value.historyProfileKey to controller.state.value.selected?.id)) { "会话已切换" }
+                    attachments = attachments + key
+                }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { error = failure.message ?: "图片读取失败" }
         }
+    }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
+        val file = cameraFile
+        if (success && file != null) scope.launch {
+            try {
+                check(selectingImageFor == (controller.state.value.historyProfileKey to controller.state.value.selected?.id) && attachments.size < 9)
+                attachments = attachments + media.importImage(android.net.Uri.fromFile(file))
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { error = failure.message }
+            finally { file.delete(); cameraFile = null }
+        } else { file?.delete(); cameraFile = null }
     }
     fun send() {
         if (!online || state.sending || config == null) return
@@ -107,20 +126,24 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
         val keys = attachments.toList()
         val additional = extras.toList()
         val quote = replyId
+        val audio = audioKey
         val profile = state.historyProfileKey
         scope.launch {
             try {
+                require(keys.sumOf { media.local(it).length() } <= 20L * 1024 * 1024) { "图片附件总大小超过20MB，请减少图片后发送" }
                 val content = JSONArray()
                 if (quote.isNotBlank()) content.put(MessageContent.segment("reply", "id", quote))
                 additional.forEach { content.put(JSONObject(it)) }
                 if (text.isNotBlank()) content.put(MessageContent.segment("text", "text", text))
                 keys.forEach { content.put(media.imageSegment(it)) }
+                if (audio != null) content.put(media.recordSegment(audio))
                 if (content.length() == 0) return@launch
                 if (controller.sendSegments(content, session, profile)) {
                     if (draft == text) draft = ""
                     if (attachments == keys) attachments = emptyList()
                     if (extras == additional) extras = emptyList()
                     if (replyId == quote) { replyId = ""; replyLabel = "" }
+                    if (audioKey == audio) audioKey = null
                     error = null
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -184,15 +207,16 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
                         else notice = "被引用的消息未在当前记录中，可尝试刷新历史"
                     }, Modifier.animateItem(fadeInSpec = tween(motionDuration(140)), placementSpec = tween(motionDuration(180))))
             }
+            item(key = "chat-end") { Spacer(Modifier.height(1.dp)) }
         }
-        if (list.canScrollForward) FilledTonalButton(onClick = { scope.launch { list.animateScrollToItem(messages.lastIndex); newBelow = 0 } },
+        if (list.canScrollForward) FilledTonalButton(onClick = { scope.launch { list.animateScrollToItem(messages.size); newBelow = 0 } },
             modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp)) {
             Icon(Icons.Rounded.KeyboardArrowDown, null, Modifier.size(18.dp))
             Text(if (newBelow > 0) "$newBelow 条新消息" else "回到最新")
         }
         }
         Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f), shadowElevation = 0.dp) {
-            Column(Modifier.imePadding()) {
+            Column(Modifier.windowInsetsPadding(WindowInsets.navigationBars).imePadding()) {
                 if (selected.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = { selected = emptyList() }) { Text("取消") }
                     Text("已选 ${selected.size} 条", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
@@ -220,29 +244,28 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
                             }, trailingIcon = { Icon(Icons.Rounded.Close, "移除消息段", Modifier.size(14.dp)) })
                         }
                     }
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 9.dp), verticalAlignment = Alignment.Bottom,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Surface(Modifier.weight(1f), color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .55f), shape = RoundedCornerShape(20.dp)) {
-                            BasicTextField(draft, { draft = it }, Modifier.fillMaxWidth().heightIn(min = 46.dp).padding(horizontal = 16.dp, vertical = 12.dp),
-                                enabled = online, maxLines = 5, textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                                cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
-                                decorationBox = { inner -> Box { if (draft.isEmpty()) Text(if (online) "说点什么…" else "连接协议后可发送", color = MaterialTheme.colorScheme.onSurfaceVariant); inner() } })
-                        }
-                        FilledIconButton(onClick = { send() }, enabled = online && !state.sending &&
-                            (draft.isNotBlank() || attachments.isNotEmpty() || extras.isNotEmpty()), modifier = Modifier.size(48.dp)) {
-                            if (state.sending) CircularProgressIndicator(Modifier.size(18.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 2.dp)
-                            else Icon(Icons.AutoMirrored.Rounded.Send, "发送消息")
-                        }
-                    }
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                        ChatTool(Icons.Rounded.Image, "相册", online) { selectingImageFor = state.historyProfileKey to openId; picker.launch("image/*") }
-                        ChatTool(Icons.Rounded.EmojiEmotions, "QQ 表情", online) { faces = true }
-                        ChatTool(Icons.Rounded.AddReaction, "表情库", true) { stickers = true }
-                        if (session?.isGroup == true) ChatTool(Icons.Rounded.AlternateEmail, "成员", online) { members = true }
-                        ChatTool(Icons.Rounded.Search, "查找", true) { tools = 0 }
-                        ChatTool(Icons.Rounded.OpenInFull, "展开", online) { expandedComposer = true }
-                        ChatTool(Icons.Rounded.AddCircleOutline, "更多", online) { attachMenu = true }
-                    }
+                    audioKey?.let { InputChip(true, { audioKey = null }, label = { Text("语音附件 · 点此移除") }, leadingIcon = { Icon(Icons.Rounded.Mic, null, Modifier.size(16.dp)) }, modifier = Modifier.padding(horizontal = 12.dp)) }
+                    ChatComposer(draft, { draft = it }, rawDraft, { rawDraft = it }, online, state.sending,
+                        attachments.isNotEmpty() || extras.isNotEmpty() || audioKey != null, session?.isGroup == true,
+                        send = { send() }, sendRaw = { scope.launch {
+                            try {
+                                val content = JSONArray(rawDraft)
+                                require(rawDraft.length <= 100_000 && content.length() in 1..64)
+                                if (controller.sendSegments(content, session, state.historyProfileKey)) notice = "消息段已发送"
+                            } catch (cancelled: CancellationException) { throw cancelled }
+                            catch (failure: Exception) { error = failure.message }
+                        } }, image = { selectingImageFor = state.historyProfileKey to openId; picker.launch("image/*") },
+                        mention = { members = true }, faces = { faces = true }, stickers = { stickers = true },
+                        camera = {
+                            try {
+                                selectingImageFor = state.historyProfileKey to openId
+                                val directory = java.io.File(context.cacheDir, "media-exports").apply { mkdirs() }
+                                val file = java.io.File.createTempFile("camera-", ".jpg", directory)
+                                cameraFile = file
+                                camera.launch(androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", file))
+                            } catch (failure: Exception) { error = failure.message }
+                        }, voice = { voice = true }, search = { tools = 0 }, files = { tools = 3 }, expand = { expandedComposer = true },
+                        expandRaw = { rawComposer = true }, more = { attachMenu = true })
                 }
             }
         }
@@ -301,11 +324,29 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
         }
     }, enabled = online && !state.sending) { Text("发送这些消息段") } }, dismissButton = { TextButton(onClick = { rawComposer = false }) { Text("取消") } })
     if (stickers) StickerPicker(onDismiss = { stickers = false }, onSelect = {
-        if (attachments.size < 3) attachments = attachments + it else error = "每条消息最多附带 3 张图片"
+        if (attachments.size < 9) attachments = attachments + it else error = "每条消息最多附带9张图片"
     })
+    if (voice) VoiceMessageDialog({ voice = false }) { uri ->
+        val expected = state.historyProfileKey to openId
+        scope.launch {
+            try {
+                val key = media.importAudio(uri)
+                check(expected == (controller.state.value.historyProfileKey to controller.state.value.selected?.id)) { "会话已切换，请重新录制" }
+                audioKey = key; voice = false
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { error = failure.message }
+        }
+    }
     if (faces) AlertDialog(onDismissRequest = { faces = false }, title = { Text("QQ 表情") }, text = {
-        Column {
-            listOf("14", "21", "66", "76", "124", "178", "277", "307").chunked(4).forEach { row ->
+        Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
+            var faceId by remember { mutableStateOf("") }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(faceId, { faceId = it.filter(Char::isDigit).take(4) }, Modifier.weight(1f), label = { Text("原生表情 ID") }, singleLine = true)
+                TextButton({ extras = extras + MessageContent.segment("face", "id", faceId).toString(); faces = false }, enabled = faceId.toIntOrNull() in 0..9999) { Text("插入") }
+            }
+            listOf("0", "1", "2", "3", "4", "5", "6", "9", "10", "11", "12", "13", "14", "15", "20", "21", "22", "23",
+                "27", "28", "29", "30", "32", "33", "34", "36", "38", "39", "49", "53", "66", "67", "74", "75", "76", "77",
+                "78", "79", "85", "89", "96", "97", "98", "99", "100", "101", "104", "105", "106", "107", "109", "111", "124", "178", "277", "307").chunked(4).forEach { row ->
                 Row { row.forEach { id ->
                     TextButton(onClick = { extras = extras + MessageContent.segment("face", "id", id).toString(); faces = false }) { Text(faceEmoji(id)) }
                 } }
@@ -429,16 +470,6 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
         AlertDialog(onDismissRequest = { inspection = null }, title = { Text("会话与消息信息") }, text = {
             LazyColumn { item { SelectionContainer { Text(value.take(120_000), style = MaterialTheme.typography.bodySmall) } } }
         }, confirmButton = { TextButton(onClick = { inspection = null }) { Text("关闭") } })
-    }
-}
-
-@Composable
-private fun ChatTool(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, enabled: Boolean, click: () -> Unit) {
-    TextButton(click, enabled = enabled, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Icon(icon, null, Modifier.size(20.dp))
-            Text(label, style = MaterialTheme.typography.labelSmall)
-        }
     }
 }
 

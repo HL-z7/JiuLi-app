@@ -24,7 +24,7 @@ class AppStorage(context: Context) {
         "media" to listOf(File(app.cacheDir, "chat-media"), File(app.cacheDir, "media-exports")),
         "outgoing" to listOf(File(app.filesDir, "outgoing-media")),
         "stickers" to listOf(File(app.filesDir, "stickers")),
-        "backups" to listOf(File(app.filesDir, "file-backups"), File(app.filesDir, "database-backups")),
+        "backups" to listOf(File(app.filesDir, "file-backups"), File(app.filesDir, "database-backups"), File(app.filesDir, "ai-file-backups")),
         "trash" to listOf(File(app.filesDir, "plugin-trash")),
         "logs" to listOf(File(runtime.frameworkDirectory(), "logs")),
         "terminal" to listOf(File(app.filesDir, "terminal-history")),

@@ -26,7 +26,7 @@ class AiWorkspaceFiles(private val app: Context) {
         require(file.canonicalFile.toPath().startsWith(anchor.canonicalFile.toPath()))
         return file
     }
-    private fun shared(workspace: AiWorkspace, path: String, create: Boolean = false): Uri {
+    private fun shared(workspace: AiWorkspace, path: String, create: Boolean = false, directory: Boolean = false): Uri {
         val tree = Uri.parse(workspace.tree)
         var current = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
         val segments = parts(path)
@@ -39,8 +39,11 @@ class AiWorkspaceFiles(private val app: Context) {
                     child = DocumentsContract.buildDocumentUriUsingTree(tree, it.getString(0))
                 }
             }
-            if (child == null && create && index == segments.lastIndex)
-                child = DocumentsContract.createDocument(app.contentResolver, current, "text/plain", name)
+            if (create && index == segments.lastIndex) {
+                require(child == null) { "目标已存在，不会覆盖" }
+                child = DocumentsContract.createDocument(app.contentResolver, current,
+                    if (directory) DocumentsContract.Document.MIME_TYPE_DIR else "text/plain", name)
+            }
             current = child ?: error("文件不存在：$path")
         }
         return current
@@ -95,6 +98,7 @@ class AiWorkspaceFiles(private val app: Context) {
             check(RuntimeFiles.hash(previous) == expected) { "文件已变化，请重新读取" }
             val backup = File(app.filesDir, "ai-file-backups/${workspace.id}/${RuntimeFiles.hash(path)}")
             backup.mkdirs(); File(backup, "${System.currentTimeMillis()}.bak").writeText(previous)
+            backup.listFiles().orEmpty().sortedByDescending { it.name }.drop(10).forEach { it.delete() }
             if (workspace.tree.isBlank()) {
                 val file = local(workspace, path)
                 val atomic = android.util.AtomicFile(file)
@@ -103,5 +107,52 @@ class AiWorkspaceFiles(private val app: Context) {
             } else app.contentResolver.openOutputStream(shared(workspace, path), "wt")!!.use { it.write(text.toByteArray()) }
         }
         "已保存；原内容已备份。revision=${RuntimeFiles.hash(text)}"
+    }
+    internal fun commandDirectory(workspace: AiWorkspace, path: String): File {
+        require(workspace.tree.isBlank()) { "SAF 文件夹不能直接作为系统 Shell 目录；可用文件工具或切换到本机工作区" }
+        return (if (workspace.framework) runtimeFiles.resolve(parts(path)) else local(workspace, path)).also { require(it.isDirectory) { "命令目录不存在" } }
+    }
+    suspend fun create(workspace: AiWorkspace, path: String, text: String = "", directory: Boolean = false): String = withContext(Dispatchers.IO) {
+        require(parts(path).isNotEmpty() && text.toByteArray().size <= 128_000)
+        suspend fun createEntry() {
+            if (workspace.tree.isNotBlank()) {
+                val document = shared(workspace, path, create = true, directory = directory)
+                if (!directory) app.contentResolver.openOutputStream(document, "wt")!!.use { it.write(text.toByteArray()) }
+            } else {
+                val file = if (workspace.framework) runtimeFiles.resolve(parts(path)) else local(workspace, path)
+                require(!file.exists() && file.parentFile!!.isDirectory) { "目标已存在或父目录不存在" }
+                if (directory) check(file.mkdir()) { "创建目录失败" }
+                else {
+                    check(file.createNewFile()) { "目标已存在" }
+                    try { file.writeText(text) } catch (failure: Exception) { file.delete(); throw failure }
+                }
+            }
+        }
+        if (workspace.framework) com.hlz7.jiuli.runtime.RuntimeManager.get(app).withStoppedFiles {
+            createEntry()
+            if (!directory && parts(path).firstOrNull() in setOf("config", "data", "plugins")) {
+                val prefs = app.getSharedPreferences("runtime", Context.MODE_PRIVATE)
+                val pending = prefs.getStringSet("pendingLocalFiles", emptySet()).orEmpty() + path
+                check(prefs.edit().putStringSet("pendingLocalFiles", pending).commit()) { "文件已创建，但待同步状态保存失败" }
+            }
+        } else createEntry()
+        "已创建 $path"
+    }
+    suspend fun scan(workspace: AiWorkspace, path: String): List<String> {
+        val result = mutableListOf<String>()
+        suspend fun walk(current: String, depth: Int) {
+            if (depth > 8 || result.size >= 1500) return
+            val entries = JSONArray(list(workspace, current))
+            for (index in 0 until entries.length()) {
+                val row = entries.getJSONObject(index)
+                val name = row.getString("name")
+                if (name in setOf(".git", "node_modules", ".cache", "build")) continue
+                val next = listOf(current, name).filter { it.isNotBlank() }.joinToString("/")
+                if (row.getBoolean("directory")) walk(next, depth + 1) else result.add(next)
+                if (result.size >= 1500) break
+            }
+        }
+        walk(path, 0)
+        return result
     }
 }

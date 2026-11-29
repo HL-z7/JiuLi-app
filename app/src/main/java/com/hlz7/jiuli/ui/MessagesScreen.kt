@@ -6,6 +6,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -102,6 +104,7 @@ fun MessagesScreen(state: ProtocolUiState, controller: ProtocolController, onCon
         dismissButton = { TextButton(onClick = { clearSession = false; clearAll = false }) { Text("取消") } })
 }
 
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 private fun SessionList(state: ProtocolUiState, controller: ProtocolController, openId: String?, onManage: () -> Unit,
                         onClearAll: () -> Unit, onOpen: (ChatSession) -> Unit, modifier: Modifier) {
@@ -114,6 +117,8 @@ private fun SessionList(state: ProtocolUiState, controller: ProtocolController, 
     var newQq by remember { mutableStateOf("") }
     var newGroup by remember { mutableStateOf(false) }
     var newError by remember { mutableStateOf<String?>(null) }
+    var sessionMenu by remember { mutableStateOf<ChatSession?>(null) }
+    var remark by remember { mutableStateOf<ChatSession?>(null) }
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     val appearance = LocalAppearance.current
@@ -152,7 +157,10 @@ private fun SessionList(state: ProtocolUiState, controller: ProtocolController, 
             shape = RoundedCornerShape(16.dp), placeholder = { Text("搜索会话或消息") }, leadingIcon = { Icon(Icons.Rounded.Search, null) },
             trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Rounded.Close, "清除搜索") } })
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            listOf("全部", "群聊", "私聊", "置顶").forEachIndexed { index, label -> FilterChip(filter == index, { filter = index }, label = { Text(label) }) }
+            listOf("全部", "群聊", "私聊", "置顶").forEachIndexed { index, label ->
+                FilterChip(filter == index, { filter = index }, label = { Text(label) },
+                    colors = FilterChipDefaults.filterChipColors(selectedContainerColor = MaterialTheme.colorScheme.primary, selectedLabelColor = MaterialTheme.colorScheme.onPrimary))
+            }
             Spacer(Modifier.weight(1f))
             Text("${visible.size} 个", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (searching) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
@@ -171,7 +179,8 @@ private fun SessionList(state: ProtocolUiState, controller: ProtocolController, 
                     action = { FilledTonalButton(onClick = onManage) { Text("管理协议连接") } })
             }
             items(sessions, key = { it.id }) { session ->
-                Surface(onClick = { focus.clearFocus(); onOpen(session) }, color = if (openId == session.id) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface.copy(alpha = .5f)) {
+                Surface(modifier = Modifier.combinedClickable(onClick = { focus.clearFocus(); onOpen(session) }, onLongClick = { sessionMenu = session }),
+                    color = if (openId == session.id) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface.copy(alpha = .68f)) {
                     Row(Modifier.fillMaxWidth().heightIn(min = if (appearance.compactLists) 68.dp else 84.dp).padding(horizontal = 16.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (appearance.showAvatars) QqAvatar(session.id.substringAfter(':'), session.title, avatarConfig,
@@ -186,18 +195,35 @@ private fun SessionList(state: ProtocolUiState, controller: ProtocolController, 
                             if (appearance.showPreviews) Text(session.lastMessage.take(160).ifBlank { session.id.substringAfter(':') },
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        IconButton(onClick = { options.pin(state.historyProfileKey, session.id, !options.pinned(state.historyProfileKey, session.id)) },
-                            modifier = Modifier.size(32.dp), enabled = state.historyProfileKey != null) {
-                            Icon(Icons.Rounded.PushPin,
-                                if (options.pinned(state.historyProfileKey, session.id)) "取消置顶 ${session.title}" else "置顶 ${session.title}",
-                                Modifier.size(16.dp), tint = if (options.pinned(state.historyProfileKey, session.id)) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .45f))
-                        }
+                        if (options.pinned(state.historyProfileKey, session.id)) Icon(Icons.Rounded.PushPin, "已置顶", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
                     }
                 }
                 HorizontalDivider(Modifier.padding(start = if (appearance.showAvatars) 72.dp else 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .35f))
             }
         }
+    }
+    sessionMenu?.let { session ->
+        ModalBottomSheet(onDismissRequest = { sessionMenu = null }) {
+            Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(options.alias(state.historyProfileKey, session.id).ifBlank { session.title }, style = MaterialTheme.typography.titleLarge)
+                Text("${if (session.isGroup) "群" else "QQ"} ${session.id.substringAfter(':')}", style = MaterialTheme.typography.bodySmall)
+                TextButton({ sessionMenu = null; onOpen(session) }) { Text("打开聊天") }
+                TextButton({
+                    options.pin(state.historyProfileKey, session.id, !options.pinned(state.historyProfileKey, session.id)); sessionMenu = null
+                }, enabled = state.historyProfileKey != null) { Text(if (options.pinned(state.historyProfileKey, session.id)) "取消置顶" else "置顶会话") }
+                TextButton({ remark = session; sessionMenu = null }) { Text("修改本地备注") }
+                TextButton({
+                    context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("QQ", session.id.substringAfter(':'))); sessionMenu = null
+                }) { Text("复制号码") }
+            }
+        }
+    }
+    remark?.let { session ->
+        var text by remember(session.id) { mutableStateOf(options.alias(state.historyProfileKey, session.id)) }
+        AlertDialog(onDismissRequest = { remark = null }, title = { Text("本地会话备注") },
+            text = { OutlinedTextField(text, { text = it.take(100) }, label = { Text("备注名称") }, singleLine = true) },
+            confirmButton = { TextButton({ options.alias(state.historyProfileKey, session.id, text); remark = null }, enabled = state.historyProfileKey != null) { Text("保存") } },
+            dismissButton = { TextButton({ remark = null }) { Text("取消") } })
     }
     if (newSession) AlertDialog(onDismissRequest = { newSession = false }, title = { Text("打开新会话") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

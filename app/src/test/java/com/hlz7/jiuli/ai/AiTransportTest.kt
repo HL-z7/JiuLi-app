@@ -85,6 +85,7 @@ class AiTransportTest {
         assertTrue(AiKnowledge.search("数据库").contains("只读"))
         assertTrue(AiKnowledge.search("终端没有反应").contains("stdin"))
         assertTrue(AiKnowledge.tree().contains("terminal"))
-        assertTrue(AiTools.specs.filter { it.changes }.all { it.name in setOf("write_file","run_command","checkout_version","install_plugin","recycle_plugin","set_heap","runtime_control","set_appearance") })
+        val readOnly = AiTools.schema(AiPermission.READ_ONLY).objects().map { it.getJSONObject("function").getString("name") }
+        assertTrue("read_file" in readOnly && "run_command" !in readOnly && "write_file" !in readOnly)
     }
 }
