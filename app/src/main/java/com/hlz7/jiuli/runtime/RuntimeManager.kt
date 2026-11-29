@@ -71,7 +71,7 @@ class RuntimeManager private constructor(context: Context) {
 
     suspend fun setWorkspaceTree(uri: Uri?) = withContext(Dispatchers.IO) {
         operations.withLock {
-            check(bot == null && !mutable.value.busy) { "运行或同步期间不能更改共享文件夹" }
+            check(bot == null && !mutable.value.busy && !InteractiveTerminal.get(app).state.value.running) { "请先停止框架与交互终端再更改共享文件夹" }
             mutable.update { it.copy(busy = true, workspaceError = null) }
             try {
                 workspace.selectTree(uri)
@@ -90,9 +90,9 @@ class RuntimeManager private constructor(context: Context) {
     }
 
     suspend fun syncWorkspace() = withContext(Dispatchers.IO) {
-        if (!operations.tryLock()) return@withContext
+        operations.lock()
         try {
-            check(bot == null) { "请先停止机器人再同步工作区" }
+            check(bot == null && !InteractiveTerminal.get(app).state.value.running) { "请先停止机器人与交互终端再同步工作区" }
             check(workspace.selectedTree() != null) { "请先选择共享文件夹" }
             check(marker.isFile) { "请先安装运行环境" }
             mutable.update { it.copy(busy = true, workspaceError = null, workspaceStatus = "正在双向同步") }
@@ -149,6 +149,11 @@ class RuntimeManager private constructor(context: Context) {
         withContext(Dispatchers.IO) { workspace.previewText(path) }
 
     private suspend fun exportWorkspaceSafely(prefix: String) {
+        if (InteractiveTerminal.get(app).state.value.running) {
+            mutable.update { it.copy(workspaceStatus = "交互终端仍在运行，将在终端退出后同步") }
+            log("共享同步已延后：交互终端仍在运行。")
+            return
+        }
         try {
             exportWorkspace()
         } catch (cancelled: CancellationException) {
@@ -311,6 +316,7 @@ class RuntimeManager private constructor(context: Context) {
             if (bot != null) return@withContext
             try {
                 check(marker.isFile) { "请先安装运行环境" }; verifyNative()
+                check(!InteractiveTerminal.get(app).state.value.running) { "启动前请先结束交互终端，以便安全导入共享文件" }
                 mutable.update { it.copy(busy = workspace.selectedTree() != null, error = null, phase = "正在导入共享工作区") }
                 importWorkspace()
                 mutable.update { it.copy(busy = true, phase = "正在启动机器人") }
@@ -320,7 +326,7 @@ class RuntimeManager private constructor(context: Context) {
                     redis_pid=${'$'}!
                     trap 'kill ${'$'}redis_pid 2>/dev/null || true' EXIT
                     cd /root/jiuli
-                    export NODE_OPTIONS=--max-old-space-size=$heap
+                    ${frameworkEnvironment(heap)}
                     node . start
                 """.trimIndent()).start()
                 bot = process
@@ -336,7 +342,13 @@ class RuntimeManager private constructor(context: Context) {
         }
         val owned = bot ?: return@withContext
         try {
-            owned.inputStream.bufferedReader().useLines { lines -> lines.forEach(::log) }
+            try {
+                owned.inputStream.bufferedReader().useLines { lines -> lines.forEach(::log) }
+            } catch (failure: java.io.IOException) {
+                // Process.destroy() closes stdout on Android. Stopping from another coroutine is
+                // an expected EOF, not an uncaught exception that should kill the entire app.
+                if (bot === owned && owned.isAlive) throw failure
+            }
             val exit = owned.waitFor()
             operations.withLock {
                 if (bot === owned) {
@@ -345,6 +357,19 @@ class RuntimeManager private constructor(context: Context) {
                     log("进程退出，退出码 $exit")
                     exportWorkspaceSafely("JiuLi 进程退出后的共享工作区导出失败")
                     mutable.update { it.copy(busy = false, phase = "进程已退出（$exit）") }
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            operations.withLock {
+                if (bot === owned) {
+                    bot = null; terminate(owned)
+                    mutable.update { it.copy(running = false, startedAtElapsedMs = 0, busy = true,
+                        phase = "进程已停止", error = "框架输出读取失败：${failure.message}") }
+                    log("框架输出读取失败：${failure.message}")
+                    exportWorkspaceSafely("输出中断后的共享工作区导出失败")
+                    mutable.update { it.copy(busy = false) }
                 }
             }
         } finally { terminate(owned) }
@@ -513,4 +538,10 @@ class RuntimeManager private constructor(context: Context) {
             return digest.digest().joinToString("") { "%02x".format(it) }
         }
     }
+}
+
+/** The framework stdin adapter intentionally opts out of pipes unless FORCE_TTY is set. */
+internal fun frameworkEnvironment(heap: Int): String {
+    require(heap in 128..2048)
+    return "export NODE_OPTIONS=--max-old-space-size=$heap FORCE_TTY=1"
 }

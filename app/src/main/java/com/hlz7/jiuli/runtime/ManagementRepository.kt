@@ -65,17 +65,28 @@ class LocalManagement(context: Context) {
         directory.listFiles().orEmpty().filter { it.isDirectory && !Files.isSymbolicLink(it.toPath()) }.map {
             ManagedPlugin(it.name, File(it, ".git").exists())
         } + trash.listFiles().orEmpty().filter { it.isDirectory && !Files.isSymbolicLink(it.toPath()) }.map {
-            ManagedPlugin(it.name, File(it, ".git").exists(), true)
+            val metadata = File(trash, "${it.name}.metadata.json")
+            val name = if (metadata.isFile && !Files.isSymbolicLink(metadata.toPath()) && metadata.length() <= 4096) runCatching {
+                JSONObject(metadata.readText()).getString("name").also { name -> require(WorkspaceMirror.isSafeName(name)) }
+            }.getOrDefault(it.name) else it.name
+            ManagedPlugin(name, File(it, ".git").exists(), true, it.name)
         }
     }
 
-    suspend fun recycle(name: String, restore: Boolean) = withContext(Dispatchers.IO) {
+    suspend fun recycle(name: String, restore: Boolean, storageId: String? = null) = withContext(Dispatchers.IO) {
         requireIdle()
         runtime.withStoppedFiles {
             require(WorkspaceMirror.isSafeName(name))
             val disabled = preferences.getStringSet("disabledSharedPlugins", emptySet()).orEmpty().toMutableSet()
             val local = files.resolve(listOf("plugins", name))
-            val removed = File(trash, name)
+            val id = if (restore) storageId ?: name else "$name--${System.currentTimeMillis()}-${java.util.UUID.randomUUID()}"
+            require(WorkspaceMirror.isSafeName(id))
+            val removed = File(trash, id)
+            val metadata = File(trash, "$id.metadata.json")
+            require(!Files.isSymbolicLink(metadata.toPath()))
+            if (restore && metadata.isFile) {
+                require(metadata.length() <= 4096 && JSONObject(metadata.readText()).optString("name") == name) { "回收站元数据不匹配" }
+            } else if (restore) require(id == name) { "回收站元数据缺失" }
             require(!Files.isSymbolicLink(removed.toPath()))
             val source = if (restore) removed else local
             val target = if (restore) local else removed
@@ -85,16 +96,18 @@ class LocalManagement(context: Context) {
             if (!restore) {
                 disabled.add(name)
                 check(preferences.edit().putStringSet("disabledSharedPlugins", disabled).commit())
+                metadata.writeText(JSONObject().put("name", name).put("removedAt", System.currentTimeMillis()).toString())
             }
             Files.move(source.toPath(), target.toPath())
             if (restore) {
+                metadata.delete()
                 disabled.remove(name)
                 check(preferences.edit().putStringSet("disabledSharedPlugins", disabled).commit())
             }
         }
     }
 
-    suspend fun installPlugin(url: String, name: String): String = withContext(Dispatchers.IO) {
+    suspend fun installPlugin(url: String, name: String, ref: String = ""): String = withContext(Dispatchers.IO) {
         requireIdle()
         val parsed = URI(url)
         require(parsed.scheme == "https" && !parsed.host.isNullOrBlank() && parsed.userInfo == null &&
@@ -105,13 +118,97 @@ class LocalManagement(context: Context) {
             check(!target.exists()) { "插件目录已经存在" }
             val staging = ".jiuli-plugin-${java.util.UUID.randomUUID()}"
             val guestTemp = "/root/jiuli/plugins/$staging"
-            val output = shell("set -e; mkdir -p /root/jiuli/plugins; git -c credential.helper= clone -- ${quote(url)} ${quote(guestTemp)}; " +
+            if (ref.isNotBlank()) validateRef(ref)
+            val checkout = if (ref.isBlank()) "" else "git -C ${quote(guestTemp)} checkout --detach \"${'$'}(git -C ${quote(guestTemp)} rev-parse --verify --end-of-options ${quote("$ref^{commit}")})\"; "
+            files.resolve(listOf("plugins", staging))
+            val output = shell("set -e; trap 'rm -rf -- $guestTemp' EXIT; mkdir -p /root/jiuli/plugins; git -c credential.helper= clone -- ${quote(url)} ${quote(guestTemp)}; " +
+                checkout +
                 "git -C ${quote(guestTemp)} fsck --no-dangling; git -C ${quote(guestTemp)} rev-parse HEAD; " +
                 "mv -- ${quote(guestTemp)} ${quote("/root/jiuli/plugins/$name")}", 300)
             val disabled = preferences.getStringSet("disabledSharedPlugins", emptySet()).orEmpty() - name
             preferences.edit().putStringSet("disabledSharedPlugins", disabled).commit()
             output
         }
+    }
+
+    suspend fun pluginDocuments(name: String): List<String> = withContext(Dispatchers.IO) {
+        val directory = pluginDirectory(name)
+        val result = mutableListOf<String>()
+        fun walk(entry: File, prefix: String, depth: Int) {
+            if (depth > 5 || result.size >= 100 || Files.isSymbolicLink(entry.toPath())) return
+            if (entry.isDirectory) {
+                if (entry.name !in setOf(".git", "node_modules")) entry.listFiles().orEmpty().sortedBy { it.name }
+                    .forEach { walk(it, if (prefix.isBlank()) it.name else "$prefix/${it.name}", depth + 1) }
+            } else if (entry.extension.lowercase() == "md") result.add(prefix)
+        }
+        directory.listFiles().orEmpty().forEach { walk(it, it.name, 0) }
+        result.sortedWith(compareBy<String> { !it.equals("README.md", true) }.thenBy { it })
+    }
+
+    suspend fun readPluginDocument(name: String, path: String): String = withContext(Dispatchers.IO) {
+        require(path in pluginDocuments(name)) { "文档不存在或路径不允许" }
+        val document = files.resolve(listOf("plugins", name) + path.split('/'))
+        require(document.length() <= 2 * 1024 * 1024) { "文档超过 2 MiB，请在文件编辑器查看" }
+        document.readText()
+    }
+
+    suspend fun purgePlugins(names: Set<String>) = withContext(Dispatchers.IO) {
+        require(names.isNotEmpty())
+        runtime.withStoppedFiles {
+            val root = trash.toPath().toAbsolutePath().normalize()
+            val targets = names.map { name ->
+                require(WorkspaceMirror.isSafeName(name))
+                root.resolve(name).normalize().also { require(it.parent == root && !Files.isSymbolicLink(it) && Files.isDirectory(it)) }
+            }
+            targets.forEach { target ->
+                // Walk without FOLLOW_LINKS: a plugin cannot use a symlink to delete files outside the bin.
+                Files.walkFileTree(target, object : java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
+                    override fun visitFile(file: java.nio.file.Path, attrs: java.nio.file.attribute.BasicFileAttributes): java.nio.file.FileVisitResult {
+                        Files.delete(file); return java.nio.file.FileVisitResult.CONTINUE
+                    }
+                    override fun postVisitDirectory(dir: java.nio.file.Path, error: java.io.IOException?): java.nio.file.FileVisitResult {
+                        if (error != null) throw error
+                        Files.delete(dir); return java.nio.file.FileVisitResult.CONTINUE
+                    }
+                })
+                Files.deleteIfExists(root.resolve("${target.fileName}.metadata.json"))
+            }
+            // Keep tombstones: old shared copies must never resurrect a permanently removed plugin.
+        }
+    }
+
+    private fun pluginDirectory(name: String): File {
+        require(WorkspaceMirror.isSafeName(name))
+        return files.resolve(listOf("plugins", name)).also { require(it.isDirectory) }
+    }
+
+    suspend fun gitDetails(id: String, fetch: Boolean = false): String = withContext(Dispatchers.IO) {
+        val script = "set -e; cd ${quote(guestPath(id))}; " +
+            (if (fetch) "git fetch --tags origin; " else "") +
+            "printf '\\n=== 分支与标签 ===\\n'; git for-each-ref --sort=-creatordate --count=80 --format='%(refname:short) %(objectname:short) %(subject)' refs/heads refs/remotes refs/tags; " +
+            "printf '\\n=== 最近 50 条提交 ===\\n'; git log -50 --date=short --format='%h %ad %s'; " +
+            "printf '\\n=== 本地修改 ===\\n'; git status --short; git diff --stat; git diff --no-ext-diff --unified=2 -- . ':!pnpm-lock.yaml'"
+        if (fetch) runtime.withStoppedFiles { shell(script, 120) } else shell(script, 30)
+    }
+
+    suspend fun checkoutVersion(id: String, ref: String): String = withContext(Dispatchers.IO) {
+        validateRef(ref)
+        runtime.withStoppedFiles {
+            val path = quote(guestPath(id))
+            val previous = shell("set -e; cd $path; test -z \"${'$'}(git status --porcelain --untracked-files=no)\" || { echo '存在本地修改，请先在终端提交或暂存'; exit 1; }; git rev-parse HEAD", 20).trim()
+            require(previous.matches(Regex("[a-f0-9]{40,64}")))
+            val resolved = shell("cd $path; git rev-parse --verify --end-of-options ${quote("$ref^{commit}")}", 20).trim()
+            require(resolved.matches(Regex("[a-f0-9]{40,64}")))
+            File(checkpoints, RuntimeFiles.hash(id) + ".txt").writeText(previous)
+            val output = shell("set -e; cd $path; git checkout --detach ${quote(resolved)}", 60)
+            if (id == "framework") shell("cd /root/jiuli && pnpm install --prod --ignore-scripts", 300)
+            "$output\n已切换到 $resolved；原提交已保存为检查点。"
+        }
+    }
+
+    private fun validateRef(ref: String) {
+        require(ref.length in 1..200 && !ref.startsWith('-') && !ref.contains("..") &&
+            ref.matches(Regex("[A-Za-z0-9_./-]+"))) { "请输入有效的分支、标签或提交哈希" }
     }
 
     suspend fun versions(): List<VersionEntry> = withContext(Dispatchers.IO) {
@@ -204,8 +301,7 @@ class LocalManagement(context: Context) {
                 db.rawQuery("PRAGMA wal_checkpoint(FULL)", null).use { cursor ->
                     if (cursor.moveToFirst()) check(cursor.getInt(0) == 0) { "数据库正被其他进程写入" }
                 }
-                val backup = File(app.filesDir, "database-backups/${RuntimeFiles.hash(path)}/${System.currentTimeMillis()}.db")
-                backup.parentFile?.mkdirs()
+                val backup = backupFile(path)
                 source.copyTo(backup)
                 db.beginTransaction()
                 try {
@@ -216,6 +312,132 @@ class LocalManagement(context: Context) {
                 } finally { db.endTransaction() }
             }
         }
+    }
+
+    private fun backupFile(path: String): File = File(app.filesDir,
+        "database-backups/${RuntimeFiles.hash(path)}/${System.currentTimeMillis()}-${java.util.UUID.randomUUID()}.db")
+        .also { it.parentFile?.mkdirs() }
+
+    suspend fun databaseInfo(path: String): String = withContext(Dispatchers.IO) {
+        runtime.withStoppedFiles {
+            SQLiteDatabase.openDatabase(database(path).path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+                buildString {
+                    listOf("完整性检查" to "PRAGMA quick_check", "外键问题" to "PRAGMA foreign_key_check",
+                        "表、索引与视图" to "SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name",
+                        "用户版本" to "PRAGMA user_version", "日志模式" to "PRAGMA journal_mode").forEach { (name, sql) ->
+                        appendLine("=== $name ===")
+                        db.rawQuery(sql, null).use { cursor ->
+                            var count = 0
+                            while (count++ < 500 && cursor.moveToNext()) appendLine((0 until cursor.columnCount)
+                                .joinToString(" | ") { cursor.getString(it).orEmpty() }.take(8192))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun databaseBackups(path: String): List<String> = withContext(Dispatchers.IO) {
+        database(path)
+        File(app.filesDir, "database-backups/${RuntimeFiles.hash(path)}").listFiles().orEmpty()
+            .filter { it.isFile && it.extension == "db" && !Files.isSymbolicLink(it.toPath()) }
+            .sortedByDescending { it.lastModified() }.map { it.name }
+    }
+
+    suspend fun backupDatabase(path: String): String = withContext(Dispatchers.IO) {
+        runtime.withStoppedFiles {
+            val source = database(path)
+            SQLiteDatabase.openDatabase(source.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+                checkpoint(db)
+                val destination = backupFile(path)
+                source.copyTo(destination)
+                destination.name
+            }
+        }
+    }
+
+    suspend fun restoreDatabase(path: String, name: String) = withContext(Dispatchers.IO) {
+        runtime.withStoppedFiles {
+            require(WorkspaceMirror.isSafeName(name))
+            val source = database(path)
+            val saved = File(app.filesDir, "database-backups/${RuntimeFiles.hash(path)}/$name")
+            require(saved.isFile && !Files.isSymbolicLink(saved.toPath()))
+            SQLiteDatabase.openDatabase(saved.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+                db.rawQuery("PRAGMA quick_check", null).use { check(it.moveToFirst() && it.getString(0) == "ok") { "备份完整性检查失败" } }
+            }
+            SQLiteDatabase.openDatabase(source.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+                checkpoint(db)
+                // Switch out of WAL before replacing the main file; never replay old WAL on a restored database.
+                db.rawQuery("PRAGMA journal_mode=DELETE", null).use {
+                    check(it.moveToFirst() && it.getString(0).equals("delete", true)) { "数据库仍被其他连接占用" }
+                }
+                source.copyTo(backupFile(path))
+            }
+            val temporary = File(source.parentFile, ".${source.name}.${java.util.UUID.randomUUID()}.restore")
+            try {
+                saved.copyTo(temporary)
+                Files.move(temporary.toPath(), source.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            } finally { temporary.delete() }
+        }
+    }
+
+    private fun checkpoint(db: SQLiteDatabase) {
+        db.rawQuery("PRAGMA wal_checkpoint(FULL)", null).use { cursor ->
+            if (cursor.moveToFirst()) check(cursor.getInt(0) == 0) { "数据库正被其他进程使用" }
+        }
+    }
+
+    /** Keys and values are separately bound. A mistaken non-unique key rolls the whole transaction back. */
+    suspend fun editDatabaseRow(path: String, table: String, keys: JSONObject, values: JSONObject?, insert: Boolean = false): String =
+        withContext(Dispatchers.IO) {
+            runtime.withStoppedFiles {
+                SQLiteDatabase.openDatabase(database(path).path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+                    val columns = db.rawQuery("SELECT * FROM ${identifier(table)} LIMIT 0", null).use { it.columnNames.toSet() }
+                    fun fields(json: JSONObject) = json.keys().asSequence().toList().also { fields ->
+                        require(fields.isNotEmpty() && fields.all { it in columns }) { "列名不存在或字段为空" }
+                    }
+                    fun value(json: JSONObject, key: String): Any? = json.get(key).let {
+                        require(it !is JSONObject && it !is JSONArray) { "字段值须为文本、数字、布尔值或 null" }
+                        when (it) { JSONObject.NULL -> null; is Boolean -> if (it) 1 else 0; else -> it }
+                    }
+                    val changedFields = values?.let(::fields)
+                    val keyFields = if (insert) emptyList() else fields(keys)
+                    checkpoint(db)
+                    val backup = backupFile(path); database(path).copyTo(backup)
+                    db.beginTransaction()
+                    try {
+                        val where = keyFields.joinToString(" AND ") { "${identifier(it)} IS ?" }
+                        val bindings = mutableListOf<Any?>()
+                        val sql = when {
+                            insert -> {
+                                require(values != null && changedFields != null)
+                                bindings.addAll(changedFields.map { value(values, it) })
+                                "INSERT INTO ${identifier(table)} (${changedFields.joinToString(",") { identifier(it) }}) VALUES (${changedFields.joinToString(",") { "?" }})"
+                            }
+                            values != null && changedFields != null -> {
+                                bindings.addAll(changedFields.map { value(values, it) })
+                                bindings.addAll(keyFields.map { value(keys, it) })
+                                "UPDATE ${identifier(table)} SET ${changedFields.joinToString(",") { "${identifier(it)}=?" }} WHERE $where"
+                            }
+                            else -> {
+                                bindings.addAll(keyFields.map { value(keys, it) })
+                                "DELETE FROM ${identifier(table)} WHERE $where"
+                            }
+                        }
+                        db.execSQL(sql, bindings.toTypedArray())
+                        val count = db.rawQuery("SELECT changes()", null).use { it.moveToFirst(); it.getInt(0) }
+                        check(count == 1) { "匹配 $count 行，已回滚。请用主键唯一定位一条记录。" }
+                        db.setTransactionSuccessful()
+                        "已修改 1 行，备份：${backup.name}"
+                    } finally { db.endTransaction() }
+                }
+            }
+        }
+
+    private fun identifier(value: String): String {
+        require(value.isNotBlank() && value.length <= 255 && !value.contains('\u0000'))
+        return "\"" + value.replace("\"", "\"\"") + "\""
     }
 
     private fun database(path: String): File {

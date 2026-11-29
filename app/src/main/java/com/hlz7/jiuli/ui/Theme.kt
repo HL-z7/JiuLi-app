@@ -40,7 +40,8 @@ data class Appearance(val theme: ThemeMode = ThemeMode.SYSTEM, val reduceMotion:
     val animateBackground: Boolean = false, val blurCards: Boolean = false,
     val compactLists: Boolean = true, val showAvatars: Boolean = true, val showPreviews: Boolean = true,
     val chatFontSize: Int = 14, val editorFontSize: Int = 14, val terminalFontSize: Int = 14,
-    val editorWrap: Boolean = true, val editorTabSize: Int = 2)
+    val editorWrap: Boolean = true, val editorTabSize: Int = 2,
+    val splashEnabled: Boolean = true, val splashBackgroundName: String? = null)
 
 class AppearancePreferences(context: Context) {
     private val preferences = context.applicationContext.getSharedPreferences("appearance", Context.MODE_PRIVATE)
@@ -63,6 +64,8 @@ class AppearancePreferences(context: Context) {
         terminalFontSize = preferences.getInt("terminalFontSize", 14).coerceIn(11, 22),
         editorWrap = preferences.getBoolean("editorWrap", true),
         editorTabSize = preferences.getInt("editorTabSize", 2).coerceIn(2, 8),
+        splashEnabled = preferences.getBoolean("splashEnabled", true),
+        splashBackgroundName = preferences.getString("splashBackgroundName", null),
     )
     private val mutable = MutableStateFlow(read())
     val state: StateFlow<Appearance> = mutable
@@ -78,7 +81,8 @@ class AppearancePreferences(context: Context) {
             .putBoolean("compactLists", value.compactLists).putBoolean("showAvatars", value.showAvatars)
             .putBoolean("showPreviews", value.showPreviews).putInt("chatFontSize", value.chatFontSize)
             .putInt("editorFontSize", value.editorFontSize).putInt("terminalFontSize", value.terminalFontSize)
-            .putBoolean("editorWrap", value.editorWrap).putInt("editorTabSize", value.editorTabSize).apply()
+            .putBoolean("editorWrap", value.editorWrap).putInt("editorTabSize", value.editorTabSize)
+            .putBoolean("splashEnabled", value.splashEnabled).putString("splashBackgroundName", value.splashBackgroundName).apply()
         mutable.value = value
     }
 }

@@ -33,6 +33,10 @@ class FeatureChecks(private val owner: Instrumentation) {
             "背景图片尺寸探测后正常解码" to ::background,
             "存储统计跳过无权限目录且保留分类" to ::storage,
             "App 更新源与 NC 配置独立且密钥加密" to ::updateSettings,
+            "框架 stdin 适配器在管道模式下接收输入" to ::frameworkStdin,
+            "插件文档、Git 历史切换与多代回收站恢复" to ::pluginLifecycle,
+            "终端会话密文、读取、篡改拒绝与删除" to ::terminalArchive,
+            "框架启动后关闭输出管道不闪退" to ::frameworkStop,
         )
         checks.forEach { (name, test) ->
             try { test(); results += "PASS $name" }
@@ -148,8 +152,127 @@ class FeatureChecks(private val owner: Instrumentation) {
             check(helper.browse(name, "sample", 0).rows.first()[1] == "edited")
             val backups = File(testContext.filesDir, "database-backups/${RuntimeFiles.hash(name)}")
             check(backups.listFiles().orEmpty().size == 1)
+            helper.editDatabaseRow(name, "sample", JSONObject().put("id", 1), JSONObject().put("text", "bound ' value"))
+            check(helper.browse(name, "sample", 0).rows.first()[1] == "bound ' value")
+            helper.editDatabaseRow(name, "sample", JSONObject(), JSONObject().put("id", 2).put("text", "second"), true)
+            check(runCatching { helper.editDatabaseRow(name, "sample", JSONObject().put("text", "second"),
+                JSONObject().put("unknown", "bad")) }.isFailure)
+            helper.editDatabaseRow(name, "sample", JSONObject().put("id", 3), JSONObject().put("id", 3).put("text", "second"), true)
+            check(runCatching { helper.editDatabaseRow(name, "sample", JSONObject().put("text", "second"), null) }.isFailure)
+            check(helper.browse(name, "sample", 0).total == 3L)
+            val saved = helper.backupDatabase(name)
+            helper.writeDatabase(name, "DELETE FROM sample")
+            helper.restoreDatabase(name, saved)
+            check(helper.browse(name, "sample", 0).total == 3L)
+            check(helper.databaseInfo(name).contains("ok"))
             backups.deleteRecursively()
         } finally { listOf("", "-wal", "-shm", "-journal").forEach { File(file.path + it).delete() } }
+    }
+    private fun terminalArchive() {
+        val history = TerminalHistory(testContext)
+        val id = java.util.UUID.randomUUID().toString()
+        val secret = "private-terminal-value-${System.nanoTime()}"
+        try {
+            history.save(TerminalRecord(id, 1, 2, "fixture $secret", 0))
+            val file = File(testContext.filesDir, "terminal-history/$id.bin")
+            check(!String(file.readBytes(), Charsets.ISO_8859_1).contains(secret))
+            check(history.list().first { it.id == id }.transcript.contains(secret))
+            val saved = file.readBytes()
+            file.writeBytes(saved.copyOf().apply { this[lastIndex] = (this[lastIndex].toInt() xor 1).toByte() })
+            check(runCatching { history.list() }.isFailure) { "篡改密文未被拒绝" }
+            file.writeBytes(saved)
+        } finally { history.delete(id) }
+        check(history.list().none { it.id == id })
+    }
+    private fun frameworkStop(): Unit = runBlocking {
+        val runtime = RuntimeManager.get(testContext)
+        check(!runtime.state.value.running && !InteractiveTerminal.get(testContext).state.value.running)
+        kotlinx.coroutines.withTimeout(30_000) {
+            val job = launch(kotlinx.coroutines.Dispatchers.IO) { runtime.start() }
+            try {
+                while (!runtime.state.value.running && job.isActive) delay(100)
+                check(runtime.state.value.running) { runtime.state.value.error.orEmpty() }
+                delay(200)
+                runtime.stop()
+                job.join()
+                check(!runtime.state.value.running && !runtime.state.value.busy)
+            } finally { runtime.stop(); job.cancelAndJoin() }
+        }
+    }
+    private fun frameworkStdin() {
+        val runtime = RuntimeManager.get(testContext)
+        val name = ".jiuli-stdin-fixture-${System.nanoTime()}"
+        val directory = File(runtime.frameworkDirectory(), name).apply { mkdirs() }
+        val fixture = File(directory, "stdin-test.mjs")
+        fixture.writeText("""
+            import fs from 'node:fs/promises';
+            globalThis.Bot={adapter:[],mkdir:p=>fs.mkdir(p,{recursive:true}),makeLog:()=>{},stat:{},
+                em:(name,e)=>{if(name.startsWith('message.')){console.log('ROUNDTRIP:'+e.raw_message);process.exit(0)}},exit:()=>process.exit(5)};
+            await import('../plugins/adapter/stdin.js');
+            await Bot.adapter[0].load();
+            if(!Bot.stdin)throw new Error('stdin adapter inactive');
+            console.log('READY');
+        """.trimIndent())
+        val process = runtime.openShell("${frameworkEnvironment(512)}\ncd /root/jiuli/$name\nnode stdin-test.mjs")
+        val timer = java.util.Timer(true)
+        timer.schedule(object : java.util.TimerTask() { override fun run() { process.destroy() } }, 15000)
+        try {
+            val reader = process.inputStream.bufferedReader()
+            val before = StringBuilder()
+            while (true) {
+                val line = reader.readLine() ?: error("stdin 适配器未就绪：$before")
+                if (line == "READY") break
+                before.appendLine(line)
+            }
+            process.outputStream.write("#fixture-stdin\n".toByteArray()); process.outputStream.flush()
+            check(reader.readText().contains("ROUNDTRIP:#fixture-stdin"))
+            check(process.waitFor() == 0)
+        } finally { process.destroy(); timer.cancel(); directory.deleteRecursively() }
+    }
+    private fun pluginLifecycle(): Unit = runBlocking {
+        val runtime = RuntimeManager.get(testContext)
+        val helper = LocalManagement(testContext)
+        val name = "jiuli-fixture-${System.nanoTime()}"
+        val directory = File(runtime.frameworkDirectory(), "plugins/$name").apply { mkdirs() }
+        val marker = File(testContext.filesDir, "$name-outside").apply { writeText("keep") }
+        try {
+            File(directory, "README.md").writeText("# Fixture\nfirst")
+            File(directory, "docs").mkdirs()
+            File(directory, "docs/guide.md").writeText("guide")
+            fun shell(script: String): String {
+                val process = runtime.openShell(script)
+                val output = process.inputStream.bufferedReader().readText()
+                check(process.waitFor() == 0) { output }
+                return output
+            }
+            val path = "/root/jiuli/plugins/$name"
+            shell("set -e; cd $path; git init; git add .; git -c user.name=Fixture -c user.email=fixture@invalid commit -m first; git tag v1; echo second >> README.md; git add .; git -c user.name=Fixture -c user.email=fixture@invalid commit -m second")
+            check(helper.pluginDocuments(name) == listOf("README.md", "docs/guide.md"))
+            check(runCatching { helper.readPluginDocument(name, "../outside.md") }.isFailure)
+            check(helper.gitDetails(name).contains("second"))
+            helper.checkoutVersion(name, "v1")
+            check(!helper.readPluginDocument(name, "README.md").contains("second"))
+            check(runCatching { helper.checkoutVersion(name, "--force") }.isFailure)
+            helper.recycle(name, false)
+            val first = helper.plugins().single { it.name == name && it.recycled }
+            helper.recycle(name, true, first.storageId)
+            check(directory.isDirectory)
+            helper.recycle(name, false)
+            val second = helper.plugins().single { it.name == name && it.recycled }
+            check(first.storageId != second.storageId)
+            android.system.Os.symlink(marker.path, File(testContext.filesDir, "plugin-trash/${second.storageId}/outside-link").path)
+            helper.purgePlugins(setOf(second.storageId))
+            check(marker.readText() == "keep")
+            check(helper.plugins().none { it.name == name })
+        } finally {
+            directory.deleteRecursively()
+            helper.plugins().filter { it.name == name && it.recycled }.forEach { helper.purgePlugins(setOf(it.storageId)) }
+            marker.delete()
+            testContext.getSharedPreferences("runtime", 0).let { prefs ->
+                prefs.edit().putStringSet("disabledSharedPlugins", prefs.getStringSet("disabledSharedPlugins", emptySet()).orEmpty() - name).commit()
+            }
+            File(testContext.filesDir, "version-checkpoints/${RuntimeFiles.hash(name)}.txt").delete()
+        }
     }
 
     private fun terminal() {
@@ -170,7 +293,7 @@ class FeatureChecks(private val owner: Instrumentation) {
             helper.write("\u0003")
             helper.write("printf 'CTRL_OK\\n'\r")
             await { helper.state.value.transcript.lineSequence().any { it.trim() == "CTRL_OK" } }
-        } finally { helper.stop(); await { !helper.state.value.running } }
+        } finally { helper.stop(); await { !helper.state.value.running && !helper.state.value.closing } }
     }
     private fun cancelCommand(): Unit = runBlocking {
         val manager = RuntimeManager.get(testContext)

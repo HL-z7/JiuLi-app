@@ -141,7 +141,9 @@ class BackgroundCropActivity : ComponentActivity() {
                                             file.outputStream().use { check(output.compress(Bitmap.CompressFormat.JPEG, 92, it)) }
                                             file.name
                                         }
-                                        prefs.update(prefs.state.value.copy(backgroundName = name))
+                                        prefs.update(if (intent.getBooleanExtra("splash", false))
+                                            prefs.state.value.copy(splashBackgroundName = name)
+                                            else prefs.state.value.copy(backgroundName = name))
                                         finish()
                                     } catch (failure: Exception) { error = failure.message ?: "背景保存失败" }
                                     finally { saving = false }

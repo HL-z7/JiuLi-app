@@ -11,6 +11,7 @@ import com.hlz7.jiuli.runtime.RuntimeManager
 import com.hlz7.jiuli.ui.AppearancePreferences
 import com.hlz7.jiuli.ui.JiuLiApp
 import com.hlz7.jiuli.ui.JiuLiTheme
+import com.hlz7.jiuli.ui.LaunchTransition
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -22,7 +23,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val appearance by preferences.state.collectAsStateWithLifecycle()
             JiuLiTheme(appearance) {
-                JiuLiApp(runtime, protocols, appearance, preferences::update)
+                LaunchTransition(appearance) { JiuLiApp(runtime, protocols, appearance, preferences::update) }
             }
         }
     }

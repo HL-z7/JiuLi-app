@@ -43,6 +43,10 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.graphics.Color
 import com.hlz7.jiuli.ui.glass.GlassBottomBar
 import com.hlz7.jiuli.ui.glass.GlassNavItem
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.draw.clip
+import com.hlz7.jiuli.R
 
 enum class Page(val title: String, val icon: ImageVector) {
     HOME("首页", Icons.Rounded.SpaceDashboard),
@@ -195,7 +199,7 @@ fun JiuLiApp(runtime: RuntimeManager, protocols: ProtocolController, appearance:
                     }
                 },
             ) { insets ->
-                Box(Modifier.padding(insets).consumeWindowInsets(insets).fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                Box(Modifier.padding(insets).consumeWindowInsets(insets).fillMaxSize().then(entranceMotion(page)), contentAlignment = Alignment.TopCenter) {
                     pageStates.SaveableStateProvider(page.name) {
                         when (page) {
                             Page.HOME -> HomeScreen(state, protocolState, start, stop, prepareInstall,
@@ -234,9 +238,5 @@ fun JiuLiApp(runtime: RuntimeManager, protocols: ProtocolController, appearance:
 
 @Composable
 private fun BrandMark(modifier: Modifier = Modifier) {
-    Surface(modifier.size(34.dp), color = MaterialTheme.colorScheme.primary, shape = RoundedCornerShape(11.dp)) {
-        Box(contentAlignment = Alignment.Center) {
-            Text("JL", color = MaterialTheme.colorScheme.onPrimary, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
-        }
-    }
+    Image(painterResource(R.drawable.ic_jiuli), "JiuLi", modifier.size(34.dp).clip(RoundedCornerShape(11.dp)))
 }

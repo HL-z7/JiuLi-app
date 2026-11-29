@@ -27,8 +27,10 @@ class AppStorage(context: Context) {
         "backups" to listOf(File(app.filesDir, "file-backups"), File(app.filesDir, "database-backups")),
         "trash" to listOf(File(app.filesDir, "plugin-trash")),
         "logs" to listOf(File(runtime.frameworkDirectory(), "logs")),
+        "terminal" to listOf(File(app.filesDir, "terminal-history")),
         "wallpapers" to File(app.filesDir, "backgrounds").listFiles().orEmpty().filter {
-            it.name != app.getSharedPreferences("appearance", Context.MODE_PRIVATE).getString("backgroundName", null)
+            val appearance = app.getSharedPreferences("appearance", Context.MODE_PRIVATE)
+            it.name !in setOf(appearance.getString("backgroundName", null), appearance.getString("splashBackgroundName", null))
         },
     )
     suspend fun inspect(): Pair<Long, List<StorageBucket>> = withContext(Dispatchers.IO) {
@@ -41,6 +43,7 @@ class AppStorage(context: Context) {
             Triple("backups", "编辑器与数据库备份", "保存文件和修改数据库前创建的恢复副本"),
             Triple("trash", "已卸载插件回收站", "主动清理后无法从回收站恢复"),
             Triple("logs", "框架日志文件", "需停止框架与交互终端后清理"),
+            Triple("terminal", "终端历史会话", "本机加密的终端输出快照；需先停止交互终端"),
             Triple("wallpapers", "历史背景图片", "保留当前正在使用的背景"),
             Triple("stickers", "本地表情库", "这是主动收藏的内容，建议保留"),
         )
@@ -56,6 +59,7 @@ class AppStorage(context: Context) {
             "安装、更新或同步进行中，请等待后再清理"
         }
         if ("logs" in ids) check(!runtime.state.value.running && !InteractiveTerminal.get(app).state.value.running) { "请先停止框架与交互终端再清理日志" }
+        if ("terminal" in ids) check(!InteractiveTerminal.get(app).state.value.running) { "请先停止交互终端再清理历史" }
         val mapping = targets()
         require(ids.all { it in mapping }) { "清理项目无效" }
         var removed = 0L

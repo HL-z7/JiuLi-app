@@ -23,9 +23,31 @@ fun AppearancePanel(appearance: Appearance, onChange: (Appearance) -> Unit) {
     var colorPicker by remember { mutableStateOf(false) }
     var colorText by remember { mutableStateOf("") }
     var colorError by remember { mutableStateOf<String?>(null) }
+    var previewSplash by remember { mutableStateOf(false) }
+    val splashPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) context.startActivity(Intent(context, BackgroundCropActivity::class.java).setData(uri)
+            .putExtra("image", uri.toString()).putExtra("splash", true).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) context.startActivity(Intent(context, BackgroundCropActivity::class.java).setData(uri).putExtra("image", uri.toString())
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+    }
+    Panel {
+        SectionHeading("开屏与品牌", "九曜图标 · 独立背景 · 淡入上浮与渐隐衔接")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("显示开屏动画", Modifier.weight(1f))
+            Switch(appearance.splashEnabled, { onChange(appearance.copy(splashEnabled = it)) })
+        }
+        Text("减少动效时跳过开屏；切回后台不会重复播放。", style = MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = { splashPicker.launch("image/*") }) { Text("裁剪开屏背景") }
+            TextButton(onClick = { previewSplash = true }) { Text("预览") }
+            if (appearance.splashBackgroundName != null) TextButton(onClick = { onChange(appearance.copy(splashBackgroundName = null)) }) { Text("重置") }
+        }
+    }
+    if (previewSplash) androidx.compose.ui.window.Dialog({ previewSplash = false },
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        LaunchArtwork(appearance) { previewSplash = false }
     }
     Panel {
         SectionHeading("液态玻璃与自定义背景", "主题设置保存在这台设备")

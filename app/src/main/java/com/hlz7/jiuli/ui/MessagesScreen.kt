@@ -35,6 +35,8 @@ import com.hlz7.jiuli.protocol.ChatSession
 import com.hlz7.jiuli.protocol.MessageEnvelope
 import com.hlz7.jiuli.protocol.ProtocolController
 import com.hlz7.jiuli.protocol.ProtocolUiState
+import com.hlz7.jiuli.protocol.SessionPreferences
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -115,11 +117,19 @@ private fun SessionList(state: ProtocolUiState, controller: ProtocolController, 
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     val appearance = LocalAppearance.current
+    val context = LocalContext.current
+    val options = remember { SessionPreferences.get(context) }
+    val optionsRevision by options.revision.collectAsStateWithLifecycle()
     var sortByName by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(query, state.sessions, state.historyProfileKey) {
+    LaunchedEffect(query, state.sessions, state.historyProfileKey, optionsRevision) {
         searching = true
         try {
-            if (query.isBlank()) visible = state.sessions else { delay(250); visible = controller.searchSessions(query) }
+            if (query.isBlank()) visible = state.sessions else {
+                delay(250)
+                visible = (controller.searchSessions(query) + state.sessions.filter {
+                    options.alias(state.historyProfileKey, it.id).contains(query, true)
+                }).distinctBy { it.id }
+            }
         } finally { searching = false }
     }
     Column(modifier) {
@@ -139,13 +149,18 @@ private fun SessionList(state: ProtocolUiState, controller: ProtocolController, 
             shape = RoundedCornerShape(16.dp), placeholder = { Text("搜索会话或消息") }, leadingIcon = { Icon(Icons.Rounded.Search, null) },
             trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Rounded.Close, "清除搜索") } })
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            listOf("全部", "群聊", "私聊").forEachIndexed { index, label -> FilterChip(filter == index, { filter = index }, label = { Text(label) }) }
+            listOf("全部", "群聊", "私聊", "置顶").forEachIndexed { index, label -> FilterChip(filter == index, { filter = index }, label = { Text(label) }) }
             Spacer(Modifier.weight(1f))
             Text("${visible.size} 个", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (searching) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
         }
         state.error?.let { ErrorNotice(it, Modifier.padding(horizontal = 12.dp)) }
-        val sessions = visible.filter { filter == 0 || (filter == 1) == it.isGroup }.let { if (sortByName) it.sortedBy { row -> row.title.lowercase() } else it }
+        val sessions = remember(visible, filter, sortByName, optionsRevision) {
+            visible.filter { filter == 0 || filter == 3 && options.pinned(state.historyProfileKey, it.id) ||
+                filter == 1 && it.isGroup || filter == 2 && !it.isGroup }
+                .let { if (sortByName) it.sortedBy { row -> options.alias(state.historyProfileKey, row.id).ifBlank { row.title }.lowercase() } else it }
+                .sortedByDescending { options.pinned(state.historyProfileKey, it.id) }
+        }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 8.dp)) {
             if (sessions.isEmpty() && !searching) item {
                 EmptyPanel(Icons.AutoMirrored.Rounded.Message, if (query.isBlank()) "连接你的消息账号" else "没有找到相关会话",
@@ -159,13 +174,20 @@ private fun SessionList(state: ProtocolUiState, controller: ProtocolController, 
                         if (appearance.showAvatars) SessionAvatar(session)
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(session.title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
+                                Text(options.alias(state.historyProfileKey, session.id).ifBlank { session.title }, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(formatTime(session.updatedAt, if (isToday(session.updatedAt)) "HH:mm" else "MM-dd"),
                                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             if (appearance.showPreviews) Text(session.lastMessage.take(160).ifBlank { session.id.substringAfter(':') },
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        IconButton(onClick = { options.pin(state.historyProfileKey, session.id, !options.pinned(state.historyProfileKey, session.id)) },
+                            modifier = Modifier.size(32.dp), enabled = state.historyProfileKey != null) {
+                            Icon(Icons.Rounded.PushPin,
+                                if (options.pinned(state.historyProfileKey, session.id)) "取消置顶 ${session.title}" else "置顶 ${session.title}",
+                                Modifier.size(16.dp), tint = if (options.pinned(state.historyProfileKey, session.id)) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .45f))
                         }
                     }
                 }

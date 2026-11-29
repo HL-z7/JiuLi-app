@@ -66,6 +66,7 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
     var error by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     var inspection by remember { mutableStateOf<String?>(null) }
+    var tools by remember { mutableStateOf<Int?>(null) }
     var selectingImageFor by remember { mutableStateOf<Pair<String?, String>?>(null) }
     val list = rememberLazyListState()
     var firstScroll by remember(openId) { mutableStateOf(true) }
@@ -128,6 +129,10 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
                 Box {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "会话功能") }
                     DropdownMenu(menu, { menu = false }) {
+                        DropdownMenuItem(text = { Text("搜索聊天记录") }, onClick = { menu = false; tools = 0 })
+                        DropdownMenuItem(text = { Text("图片、语音与文件") }, onClick = { menu = false; tools = 1 })
+                        DropdownMenuItem(text = { Text("资料、备注与群管理") }, onClick = { menu = false; tools = 2 })
+                        if (session?.isGroup == true) DropdownMenuItem(text = { Text("群文件") }, onClick = { menu = false; tools = 3 }, enabled = online)
                         DropdownMenuItem(text = { Text("会话信息") }, onClick = {
                             menu = false
                             scope.launch {
@@ -294,6 +299,12 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
             extras = extras + MessageContent.segment("at", "qq", id).apply { getJSONObject("data").put("_app_name", name) }.toString()
             members = false
         })
+    if (tools != null && session != null) ConversationTools(session, config, state.historyProfileKey, messages,
+        controller, online, tools!!, { tools = null }) { row ->
+        tools = null
+        val index = messages.indexOfFirst { MessageIdentity.messageKey(it) == MessageIdentity.messageKey(row) }
+        if (index >= 0) scope.launch { list.animateScrollToItem(index) }
+    }
     if (targetPicker && config != null) ForwardTargetDialog(state.sessions, onDismiss = { targetPicker = false }) { target ->
         targetPicker = false
         val chosen = messages.filter { MessageIdentity.messageKey(it) in selected }

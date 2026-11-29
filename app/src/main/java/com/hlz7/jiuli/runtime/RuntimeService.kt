@@ -81,7 +81,7 @@ class RuntimeService : Service() {
     }
 
     private fun hasWork(): Boolean = operating || manager.state.value.running || manager.state.value.busy ||
-        ProtocolRuntime.get(this).state.value.let { it.running || it.busy } || InteractiveTerminal.get(this).state.value.running ||
+        ProtocolRuntime.get(this).state.value.let { it.running || it.busy } || InteractiveTerminal.get(this).state.value.let { it.running || it.closing } ||
         AppUpdates.get(this).state.value.busy
 
     private fun notification(message: String): Notification {

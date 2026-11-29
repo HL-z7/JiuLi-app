@@ -6,7 +6,9 @@ import android.content.Intent
 import androidx.compose.animation.*
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -25,6 +27,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -34,6 +37,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.hlz7.jiuli.runtime.RuntimeManager
 import com.hlz7.jiuli.runtime.RuntimeState
+import com.hlz7.jiuli.runtime.LogLevel
 import kotlinx.coroutines.launch
 
 private val InstallSteps = listOf(
@@ -50,9 +54,11 @@ fun EnvironmentScreen(state: RuntimeState, runtime: RuntimeManager, onInstall: (
                       onStop: () -> Unit, onRestart: () -> Unit, workspace: WorkspaceActions,
                       focused: Boolean = false, onFocus: (Boolean) -> Unit = {}) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    var terminal by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val overview = rememberLazyListState()
+    val entrance = remember(tab) { Animatable(0f) }
+    val motion = LocalMotionEnabled.current
+    LaunchedEffect(tab, motion) { entrance.animateTo(1f, tween(if (motion) 200 else 0)) }
     LaunchedEffect(tab) { if (tab != 0) onFocus(true) }
     androidx.activity.compose.BackHandler(tab != 0) { tab = 0; onFocus(false) }
     Column(Modifier.fillMaxSize()) {
@@ -71,7 +77,10 @@ fun EnvironmentScreen(state: RuntimeState, runtime: RuntimeManager, onInstall: (
             }
             Spacer(Modifier.height(0.dp))
         }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        Box(Modifier.weight(1f).fillMaxWidth().graphicsLayer {
+            alpha = entrance.value
+            translationY = (1f - entrance.value) * 12.dp.toPx()
+        }) {
             val selected = tab
             if (selected == 0) LazyColumn(Modifier.fillMaxSize(), state = overview, contentPadding = PaddingValues(20.dp, 0.dp, 20.dp, 24.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -110,9 +119,9 @@ fun EnvironmentScreen(state: RuntimeState, runtime: RuntimeManager, onInstall: (
                             else if (state.running) OutlinedButton(onClick = onRestart, enabled = !state.busy,
                                 shape = RoundedCornerShape(16.dp)) { Text("重启") }
                         }
-                        if (state.installed) TextButton(onClick = { terminal = true }, enabled = !state.busy) {
+                        if (state.installed) TextButton(onClick = { tab = 2; onFocus(true) }, enabled = !state.busy) {
                             Icon(Icons.Rounded.Code, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(7.dp)); Text("执行终端命令")
+                            Spacer(Modifier.width(7.dp)); Text("打开交互终端")
                         }
                     }
                 }
@@ -151,11 +160,6 @@ fun EnvironmentScreen(state: RuntimeState, runtime: RuntimeManager, onInstall: (
             else TerminalScreen()
         }
     }
-    if (terminal) TerminalDialog(onDismiss = { terminal = false }, onExecute = { command ->
-        terminal = false
-        tab = 1
-        scope.launch { runtime.command(command) }
-    })
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -208,6 +212,10 @@ private fun LogConsole(logs: List<String>, onClear: () -> Unit, processRunning: 
     var shareError by remember { mutableStateOf<String?>(null) }
     var fullscreen by remember { mutableStateOf(false) }
     var input by remember { mutableStateOf("") }
+    val defaultSize = LocalAppearance.current.terminalFontSize
+    var fontSize by rememberSaveable { mutableIntStateOf(defaultSize) }
+    var wrap by rememberSaveable { mutableStateOf(true) }
+    var sent by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val list = rememberLazyListState()
@@ -236,38 +244,49 @@ private fun LogConsole(logs: List<String>, onClear: () -> Unit, processRunning: 
                         .putExtra(Intent.EXTRA_TEXT, filtered.joinToString("\n").takeLast(120_000)), "分享 JiuLi 日志"))
                 }.onFailure { shareError = "未找到可分享日志的应用" }
             }, enabled = filtered.isNotEmpty()) { Icon(Icons.Rounded.Share, "分享筛选后的日志") }
-            IconButton(onClick = onClear, enabled = logs.isNotEmpty()) { Icon(Icons.Rounded.DeleteOutline, "清空终端日志") }
+            IconButton(onClick = onClear, enabled = logs.isNotEmpty()) { Icon(Icons.Rounded.DeleteOutline, "清空框架日志") }
         }
         shareError?.let { ErrorNotice(it) }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { fontSize = (fontSize - 1).coerceAtLeast(8) }) { Text("A−") }
+            Text("$fontSize sp", style = MaterialTheme.typography.labelSmall)
+            TextButton(onClick = { fontSize = (fontSize + 1).coerceAtMost(28) }) { Text("A+") }
+            TextButton(onClick = { fontSize = defaultSize }) { Text("重置") }
+            FilterChip(wrap, { wrap = !wrap }, { Text("换行") })
+        }
         Surface(modifier = Modifier.weight(1f).fillMaxWidth(), shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.background.copy(alpha = 1f)) {
             Column {
                 if (filtered.isEmpty()) Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                     Text(if (logs.isEmpty()) "等待运行日志…" else "没有匹配的日志", color = Color(0xFF9EACC7), fontSize = 12.sp)
                 } else SelectionContainer {
-                    LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(14.dp),
+                    LazyColumn(Modifier.fillMaxSize().then(if (wrap) Modifier else Modifier.horizontalScroll(rememberScrollState())), state = list, contentPadding = PaddingValues(14.dp),
                         verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         itemsIndexed(filtered) { _, line ->
-                            val tint = when {
-                                line.contains("error", true) || line.contains("失败") -> if (LocalDarkTheme.current) Color(0xFFFFB4A8) else Color(0xFFB42332)
-                                line.contains("warn", true) -> if (LocalDarkTheme.current) Color(0xFFE9D097) else Color(0xFF8A5A12)
-                                line.contains("完成") || line.contains("通过") -> if (LocalDarkTheme.current) Color(0xFFAFE0BD) else Color(0xFF226A43)
+                            val tint = when (LogLevel.of(line)) {
+                                LogLevel.ERROR -> if (LocalDarkTheme.current) Color(0xFFFFB4A8) else Color(0xFFB42332)
+                                LogLevel.WARN -> if (LocalDarkTheme.current) Color(0xFFE9D097) else Color(0xFF8A5A12)
+                                LogLevel.MARK -> if (LocalDarkTheme.current) Color(0xFFAFE0BD) else Color(0xFF226A43)
+                                LogLevel.INFO -> if (LocalDarkTheme.current) Color(0xFFAFCBFF) else Color(0xFF2859A3)
+                                LogLevel.DEBUG -> if (LocalDarkTheme.current) Color(0xFFD5B8FF) else Color(0xFF7350A0)
+                                LogLevel.TRACE -> MaterialTheme.colorScheme.onSurfaceVariant
                                 else -> MaterialTheme.colorScheme.onSurface
                             }
-                            Text(line, fontFamily = FontFamily.Monospace, color = tint, fontSize = LocalAppearance.current.terminalFontSize.sp, lineHeight = (LocalAppearance.current.terminalFontSize + 5).sp)
+                            Text(line, fontFamily = FontFamily.Monospace, color = tint, fontSize = fontSize.sp, lineHeight = (fontSize + 4).sp, softWrap = wrap)
                         }
                     }
                 }
             }
         }
+        sent?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary) }
         Row(Modifier.fillMaxWidth().imePadding().padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(input, { input = it }, Modifier.weight(1f), enabled = processRunning, maxLines = 3,
-                placeholder = { Text(if (processRunning) "发送至当前框架进程 stdin" else "框架运行后可输入") },
+                placeholder = { Text(if (processRunning) "框架指令，例如 #状态（非 Shell）" else "框架运行后可输入") },
                 textStyle = MaterialTheme.typography.bodySmall)
             FilledIconButton(onClick = {
                 val value = input
                 scope.launch {
-                    try { onInput(value); input = "" }
+                    try { onInput(value); input = ""; sent = "已写入框架 stdin，处理结果见日志；Shell 命令请到交互终端执行。" }
                     catch (failure: Exception) { shareError = failure.message ?: "进程输入失败" }
                 }
             }, enabled = processRunning && input.isNotEmpty()) { Icon(Icons.Rounded.KeyboardReturn, "发送到框架进程") }
@@ -285,19 +304,4 @@ private fun LogConsole(logs: List<String>, onClear: () -> Unit, processRunning: 
             }
         }
     }
-}
-
-@Composable
-private fun TerminalDialog(onDismiss: () -> Unit, onExecute: (String) -> Unit) {
-    var command by rememberSaveable { mutableStateOf("") }
-    AlertDialog(onDismissRequest = onDismiss, icon = { Icon(Icons.Rounded.Terminal, null) },
-        title = { Text("执行终端命令") }, text = {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text("在 JiuLi 的 Linux 目录执行，超时 3 分钟。请确认命令内容。", style = MaterialTheme.typography.bodyMedium)
-                OutlinedTextField(command, { command = it }, Modifier.fillMaxWidth(),
-                    label = { Text("Shell 命令") }, minLines = 3, maxLines = 6, shape = RoundedCornerShape(14.dp),
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace))
-            }
-        }, confirmButton = { TextButton(onClick = { onExecute(command) }, enabled = command.isNotBlank() && command.length <= 4096) { Text("确认执行") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } })
 }

@@ -63,6 +63,7 @@ fun ManagementScreen(runtime: RuntimeManager, protocols: ProtocolController, ini
     }
     val confirm: Operation = { label, action -> confirmation = label to action }
     BackHandler { if (!busy) onDismiss() }
+    CompositionLocalProvider(LocalManagementFeedback provides ManagementFeedback(busy, error, result)) {
     Dialog(onDismissRequest = { if (!busy) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
@@ -92,14 +93,16 @@ fun ManagementScreen(runtime: RuntimeManager, protocols: ProtocolController, ini
                 result?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                     color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall) }
                 key(target, tab) {
-                    LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (tab == ManagementTab.PLUGINS) Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)) {
+                        PluginManagement(local, api, revision, busy, run, confirm)
+                    } else LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         item {
                             when (tab) {
                                 ManagementTab.OVERVIEW -> ManagementDashboard(runtime, api, revision, run)
-                                ManagementTab.PLUGINS -> PluginManagement(local, api, revision, busy, run, confirm)
                                 ManagementTab.DATABASE -> DatabaseManagement(local, api, revision, busy, run, confirm)
                                 ManagementTab.VERSIONS -> VersionManagement(local, api, revision, busy, run, confirm)
                                 ManagementTab.ACCOUNTS -> AccountManagement(target, api, protocols, revision, busy, run, confirm)
+                                ManagementTab.PLUGINS -> Unit
                             }
                         }
                     }
@@ -107,10 +110,11 @@ fun ManagementScreen(runtime: RuntimeManager, protocols: ProtocolController, ini
             }
         }
     }
+    }
     confirmation?.let { (title, action) ->
         AlertDialog(onDismissRequest = { confirmation = null }, title = { Text("确认操作") },
             text = { Text(title) }, confirmButton = { TextButton(onClick = {
-                confirmation = null; run(title) { action(); revision++ }
+                confirmation = null; run(title) { try { action() } finally { revision++ } }
             }) { Text("确认执行") } }, dismissButton = { TextButton(onClick = { confirmation = null }) { Text("取消") } })
     }
 }
@@ -157,6 +161,8 @@ private fun ManagementDashboard(runtime: RuntimeManager, api: PanelApi?, revisio
 private fun PluginManagement(local: LocalManagement, api: PanelApi?, revision: Int, busy: Boolean, run: Operation, confirm: Operation) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("market", android.content.Context.MODE_PRIVATE) }
+    var section by remember { mutableIntStateOf(0) }
+    var installRef by remember { mutableStateOf("") }
     var source by remember { mutableStateOf(if (api == null) prefs.getString("source", PluginCatalog.DEFAULT_SOURCE).orEmpty() else "") }
     var keyword by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
@@ -186,7 +192,15 @@ private fun PluginManagement(local: LocalManagement, api: PanelApi?, revision: I
             catch (failure: Exception) { info = failure.message ?: "任务查询失败"; break }
         }
     }
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("已安装", "插件市场", "回收站").forEachIndexed { index, label ->
+                FilterChip(section == index, { section = index }, { Text(label) })
+            }
+        }
+        if (section != 1) PluginLibrary(local, api, installed, section == 2, busy, run, confirm, Modifier.weight(1f))
+        if (section == 1) LazyColumn(Modifier.weight(1f).fillMaxWidth()) { item {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Panel {
             SectionHeading("发现插件", "安装前请核对兼容性与仓库说明")
             OutlinedTextField(source, { source = it }, label = { Text(if (api == null) "Markdown 索引源" else "添加服务端索引仓库（可选）") }, modifier = Modifier.fillMaxWidth(), maxLines = 3)
@@ -228,9 +242,10 @@ private fun PluginManagement(local: LocalManagement, api: PanelApi?, revision: I
             SectionHeading("从仓库安装", if (api == null) "安装到本机 plugins；运行时会执行插件代码" else "交给服务端插件管理器")
             OutlinedTextField(url, { url = it }, label = { Text("HTTPS Git 仓库地址") }, modifier = Modifier.fillMaxWidth())
             if (api == null) OutlinedTextField(name, { name = it }, label = { Text("插件目录名") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-            Button(onClick = { val selectedUrl = url; val selectedName = name
+            if (api == null) OutlinedTextField(installRef, { installRef = it }, label = { Text("指定历史版本（可选：标签 / 分支 / 提交）") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            Button(onClick = { val selectedUrl = url; val selectedName = name; val selectedRef = installRef
                 confirm("安装插件：$selectedUrl${if (api == null) "\n目录：$selectedName\n安装后可在终端按插件文档补依赖。" else ""}") {
-                    if (api == null) info = local.installPlugin(selectedUrl, selectedName)
+                    if (api == null) info = local.installPlugin(selectedUrl, selectedName, selectedRef)
                     else { api.call("/api/plugins-market/install", JSONObject().put("url", selectedUrl)); tasks = api.call("/api/plugins-market/tasks").optJSONArray("tasks") }
                 }
             }, enabled = !busy && url.isNotBlank() && (api != null || name.isNotBlank())) { Text("安装所选仓库") }
@@ -240,21 +255,7 @@ private fun PluginManagement(local: LocalManagement, api: PanelApi?, revision: I
             Text("${task.optString("status")} · ${task.optString("step")} · ${task.optInt("percent")}%")
             task.optString("error").takeIf(String::isNotBlank)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         } }
-        SectionHeading("已安装与回收站", "${installed.count { !it.recycled }} 个已安装")
-        installed.forEach { plugin -> Panel {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(plugin.name, style = MaterialTheme.typography.titleSmall)
-                    Text(if (plugin.recycled) "回收站 · 可还原" else if (plugin.git) "Git 插件" else "普通目录", style = MaterialTheme.typography.bodySmall)
-                }
-                TextButton(onClick = { confirm("${if (plugin.recycled) "恢复" else "卸载到回收站"}插件 ${plugin.name}？") {
-                    if (api == null) local.recycle(plugin.name, plugin.recycled)
-                    else if (plugin.recycled) api.call("/api/plugins-market/restore", JSONObject().put("dir", plugin.storageId))
-                    else api.call("/api/plugins-market/uninstall", JSONObject().put("name", plugin.name))
-                } }, enabled = !busy) { Text(if (plugin.recycled) "恢复" else "卸载") }
-            }
-        } }
-        if (installed.isEmpty()) Text("暂无已安装插件。安装环境后可管理本机插件。")
+        } } }
     }
     readme?.let { TextDocumentDialog("插件说明", it) { readme = null } }
 }
@@ -302,6 +303,7 @@ private fun DatabaseManagement(local: LocalManagement, api: PanelApi?, revision:
                     items(tables) { item -> FilterChip(table == item, { run("浏览数据表") { browse(item, 0) } }, { Text(item) }, enabled = !busy) }
                 }
             }
+            if (api == null && path.isNotBlank()) DatabaseTools(local, path, table, page, busy, run, confirm) { page = it }
             page?.let { data ->
                 Panel {
                     Text("$table · ${data.total} 行 · 从第 ${offset + 1} 行起")
@@ -382,6 +384,7 @@ private fun RedisManagement(api: PanelApi, busy: Boolean, run: Operation, confir
 private fun VersionManagement(local: LocalManagement, api: PanelApi?, revision: Int, busy: Boolean, run: Operation, confirm: Operation) {
     var repos by remember { mutableStateOf<List<VersionEntry>>(emptyList()) }
     var detail by remember { mutableStateOf<String?>(null) }
+    var browser by remember { mutableStateOf<VersionEntry?>(null) }
     var checkout by remember { mutableStateOf<VersionEntry?>(null) }
     var ref by remember { mutableStateOf("") }
     LaunchedEffect(revision) { run("读取版本") {
@@ -396,6 +399,7 @@ private fun VersionManagement(local: LocalManagement, api: PanelApi?, revision: 
         repos.forEach { repo -> Panel {
             SectionHeading(repo.name, "${repo.branch} · ${repo.revision}")
             if (repo.dirty) Text("有跟踪文件修改，更新前请先处理", color = MaterialTheme.colorScheme.error)
+            TextButton(onClick = { browser = repo }, enabled = !busy) { Text("历史版本 · 分支 · 标签 · 修改差异") }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(onClick = { confirm("更新 ${repo.name}？") {
                     if (api == null) detail = local.changeVersion(repo.id, false)
@@ -412,6 +416,7 @@ private fun VersionManagement(local: LocalManagement, api: PanelApi?, revision: 
         } }
         if (repos.isEmpty()) Text("暂无可管理的 Git 仓库。")
     }
+    browser?.let { repo -> RepositoryVersions(local, api, repo.id, repo.name, false, busy, run, confirm) { browser = null } }
     detail?.let { TextDocumentDialog("版本操作结果", it) { detail = null } }
     checkout?.let { repo -> AlertDialog(onDismissRequest = { checkout = null }, title = { Text("切换 ${repo.name}") },
         text = { OutlinedTextField(ref, { ref = it }, label = { Text("提交 / 分支 / 标签") }) },
@@ -431,6 +436,12 @@ private fun AccountManagement(config: ProtocolConfig?, api: PanelApi?, controlle
     var events by remember { mutableStateOf<JSONObject?>(null) }
     var poll by remember { mutableStateOf(false) }
     var eventError by remember { mutableStateOf<String?>(null) }
+    var editor by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<Int?>(null) }
+    var diagnostics by remember { mutableStateOf<String?>(null) }
+    var requests by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
+    var requestProfile by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(protocolState.activeIndex) { requests = emptyList(); requestProfile = null }
     LaunchedEffect(revision) { if (api != null) run("读取账号") { accounts = api.call("/api/accounts").optJSONArray("accounts").objects() } }
     LaunchedEffect(poll, uin) {
         if (api != null && poll && uin.isNotBlank()) {
@@ -446,16 +457,67 @@ private fun AccountManagement(config: ProtocolConfig?, api: PanelApi?, controlle
     }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (api == null) {
-            Text("协议连接保存在消息页。这里可以查看各 QQ 的连接状态；icqq 登录、验证码与退出操作可在上方选择对应管理连接。")
+            SectionHeading("连接与账号", "编辑协议端、查看连接诊断、管理离线记录")
+            FilledTonalButton(onClick = { editing = null; editor = true }, enabled = !busy) {
+                Icon(Icons.Rounded.Add, null); Spacer(Modifier.width(8.dp)); Text("添加账号连接")
+            }
+            protocolState.error?.let { ErrorNotice(it) }
             protocolState.configs.forEachIndexed { index, connection -> Panel {
                 SectionHeading(connection.selfId, connection.kind.label)
                 Text(if (protocolState.activeIndex == index) protocolState.status else "未选中")
+                Text(connection.baseUrl, style = MaterialTheme.typography.bodySmall)
                 Row {
                     TextButton(onClick = { run("连接账号") { controller.connect(index) } }, enabled = !busy) { Text("连接") }
                     TextButton(onClick = { run("读取离线记录") { controller.loadOffline(index) } }, enabled = !busy) { Text("离线记录") }
                     if (protocolState.activeIndex == index) TextButton(onClick = { run("断开 App 连接") { controller.disconnect() } }, enabled = !busy) { Text("断开") }
                 }
+                Row {
+                    TextButton(onClick = { editing = index; editor = true }, enabled = !busy) { Text("编辑连接") }
+                    TextButton(onClick = { run("连接诊断") {
+                        val profile = protocolState.historyProfileKey
+                        val started = android.os.SystemClock.elapsedRealtime()
+                        diagnostics = buildString {
+                            appendLine("账号：${connection.selfId}\n协议：${connection.kind.label}")
+                            for (action in listOf("account", "status", "version")) {
+                                val response = controller.action(action, null, expectedProfile = profile)
+                                appendLine("\n=== $action ===")
+                                appendLine(response.fold({ it.toString(2) }, { "不支持或失败：${it.message}" }))
+                            }
+                            appendLine("\n耗时 ${android.os.SystemClock.elapsedRealtime() - started} ms")
+                        }
+                    } }, enabled = !busy && protocolState.activeIndex == index) { Text("诊断与版本") }
+                    TextButton(onClick = { confirm("删除账号 ${connection.selfId} 的 App 连接？本机离线消息保留。") {
+                        controller.remove(index)
+                    } }, enabled = !busy) { Text("删除连接", color = MaterialTheme.colorScheme.error) }
+                }
+                if (protocolState.activeIndex == index && connection.kind == ProtocolKind.ICQQ_WEB) TextButton(onClick = {
+                    run("读取入群申请") {
+                        val profile = protocolState.historyProfileKey
+                        val response = controller.action("groupRequests", null, expectedProfile = profile).getOrThrow()
+                        check(controller.state.value.historyProfileKey == profile) { "连接已切换，请重新读取申请" }
+                        requests = response.optJSONArray("requests").objects()
+                        requestProfile = profile
+                        if (requests.isEmpty()) diagnostics = "没有待处理的入群申请。"
+                    }
+                }, enabled = !busy) { Text("入群申请") }
             } }
+            requests.forEach { request ->
+                Panel {
+                    SectionHeading(request.optString("nickname").ifBlank { request.optString("userId") }, "群 ${request.optString("groupId")}")
+                    Text(request.optString("comment").ifBlank { request.optString("message") })
+                    Row {
+                        listOf(true to "同意", false to "拒绝").forEach { (approve, label) ->
+                            TextButton(onClick = {
+                                val profile = requestProfile
+                                confirm("$label ${request.optString("nickname")} 的入群申请？") {
+                                    controller.action("groupRequest", null, JSONObject().put("seq", request.optString("seq")).put("approve", approve), profile).getOrThrow()
+                                    requests = requests.filterNot { it == request }
+                                }
+                            }, enabled = !busy) { Text(label) }
+                        }
+                    }
+                }
+            }
         } else {
             accounts.forEach { account ->
                 val number = account.optString("uin")
@@ -514,6 +576,8 @@ private fun AccountManagement(config: ProtocolConfig?, api: PanelApi?, controlle
             }
         }
     }
+    if (editor) ProtocolEditor(protocolState.configs.getOrNull(editing ?: -1), controller, editing) { editor = false }
+    diagnostics?.let { TextDocumentDialog("账号连接诊断", it) { diagnostics = null } }
 }
 
 @Composable

@@ -290,11 +290,17 @@ class OneBotV11Adapter : BaseProtocolAdapter() {
         val names = mapOf("forward" to "get_forward_msg", "recall" to "delete_msg", "poke" to "send_poke",
             "members" to "get_group_member_list", "groupInfo" to "get_group_info", "account" to "get_login_info",
             "status" to "get_status", "version" to "get_version_info", "message" to "get_msg",
-            "image" to "get_image", "record" to "get_record", "groupFile" to "get_group_file_url")
+            "image" to "get_image", "record" to "get_record", "groupFile" to "get_group_file_url",
+            "profile" to "get_stranger_info", "muteMember" to "set_group_ban", "muteAll" to "set_group_whole_ban",
+            "setCard" to "set_group_card", "setAdmin" to "set_group_admin", "kick" to "set_group_kick",
+            "quit" to "set_group_leave", "groupFiles" to "get_group_root_files",
+            "folderFiles" to "get_group_files_by_folder", "memberInfo" to "get_group_member_info",
+            "groupRequest" to "set_group_add_request")
         val endpoint = names[action] ?: return Result.failure(UnsupportedOperationException("协议操作未支持：$action"))
         val body = JSONObject(params.toString())
         if (action == "record" && !body.has("out_format")) body.put("out_format", "mp3")
-        if (session?.isGroup == true && action in setOf("members", "groupInfo", "poke", "groupFile"))
+        if (session?.isGroup == true && action in setOf("members", "groupInfo", "poke", "groupFile",
+                "muteMember", "muteAll", "setCard", "setAdmin", "kick", "quit", "groupFiles", "folderFiles", "memberInfo"))
             body.put("group_id", session.id.substringAfter(':').toLong())
         if (action == "poke" && session?.isGroup != true) body.put("user_id", session?.id?.substringAfter(':')?.toLong())
         if (action == "forward" && !body.has("message_id")) body.put("message_id", body.optString("id"))
@@ -449,6 +455,24 @@ class IcqqWebAdapter : BaseProtocolAdapter() {
         val target = session?.id?.substringAfter(':').orEmpty()
         val chat = if (session?.isGroup == true) "group" else "private"
         val id = URLEncoder.encode(params.optString("id"), "UTF-8")
+        val management = mapOf("muteMember" to "mute-member", "muteAll" to "mute-all", "setCard" to "set-card",
+            "setAdmin" to "set-admin", "kick" to "kick", "quit" to "quit", "groupRequest" to "join-request")
+        val groupAction = management[action]
+        if (groupAction != null) {
+            val body = JSONObject().put("selfId", selfId).put("groupId", target)
+            if (params.has("user_id")) body.put("userId", params.get("user_id"))
+            when (action) {
+                "muteMember" -> body.put("seconds", params.optInt("duration"))
+                "muteAll" -> body.put("mute", params.optBoolean("enable"))
+                "setCard" -> body.put("card", params.optString("card"))
+                "setAdmin" -> body.put("enable", params.optBoolean("enable"))
+                "kick" -> body.put("block", params.optBoolean("reject_add_request"))
+                "groupRequest" -> body.put("seq", params.optString("seq")).put("approve", params.optBoolean("approve"))
+            }
+            return httpJson(cfg.baseUrl.trimEnd('/') + "/api/group/$groupAction", cfg.accessToken, body).mapCatching {
+                check(!it.has("error") && it.optBoolean("ok", it.optBoolean("success", true))) { it.optString("error", "操作被拒绝") }; it
+            }
+        }
         val endpoint = when (action) {
             "forward" -> "/api/bot/$selfId/forward/$id"
             "recall" -> "/api/bot/$selfId/$chat/$target/recall"
@@ -457,6 +481,10 @@ class IcqqWebAdapter : BaseProtocolAdapter() {
             "groupInfo" -> "/api/bot/$selfId/group/$target/info"
             "account" -> "/api/bots"
             "status" -> "/api/system-info"
+            "profile" -> "/api/bot/$selfId/profile?userId=${URLEncoder.encode(params.optString("user_id"), "UTF-8")}"
+            "groupRequests" -> "/api/group/join-requests?selfId=$selfId"
+            "groupFiles", "folderFiles" -> "/api/group/files?selfId=$selfId&groupId=$target&folderId=${URLEncoder.encode(params.optString("folder_id"), "UTF-8")}"
+            "groupFile" -> "/api/group/file-url?selfId=$selfId&groupId=$target&folderId=${URLEncoder.encode(params.optString("folder_id"), "UTF-8")}&fileId=${URLEncoder.encode(params.optString("file_id"), "UTF-8")}"
             "record", "video", "file" -> {
                 val query = okhttp3.HttpUrl.Builder().scheme("https").host("query.invalid")
                 listOf("file", "fid", "md5", "seq", "seconds", "url").forEach { key ->
