@@ -47,7 +47,11 @@ jobs:
           java-version: "17"
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
       - name: Install Android SDK
-        run: sdkmanager "platforms;android-37" "build-tools;37.0.0"
+        shell: bash
+        run: |
+          sdkmanager="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$sdkmanager"
+          "$sdkmanager" "platforms;android-37" "build-tools;37.0.0"
       - name: Verify release automation
         run: python3 -m unittest discover -s scripts/tests -v
       - name: Build and check
@@ -88,7 +92,11 @@ jobs:
         run: python3 scripts/android_release.py prepare
       - name: Install Android SDK
         if: steps.version.outputs.skip != 'true'
-        run: sdkmanager "platforms;android-37" "build-tools;37.0.0"
+        shell: bash
+        run: |
+          sdkmanager="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$sdkmanager"
+          "$sdkmanager" "platforms;android-37" "build-tools;37.0.0"
       - name: Restore signing certificate
         if: steps.version.outputs.skip != 'true'
         env:
