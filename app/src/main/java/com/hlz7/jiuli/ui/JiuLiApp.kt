@@ -51,10 +51,14 @@ import androidx.compose.foundation.Image
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.draw.clip
 import com.hlz7.jiuli.R
+import dev.chrisbanes.haze.hazeSource
+
+val LocalNavigationClearance = staticCompositionLocalOf { 0.dp }
 
 enum class Page(val title: String, val icon: ImageVector) {
     HOME("首页", Icons.Rounded.SpaceDashboard),
     MESSAGE("消息", Icons.AutoMirrored.Rounded.Message),
+    AI("助手", Icons.Rounded.AutoAwesome),
     ENV("环境", Icons.Rounded.Terminal),
     FILES("文件", Icons.Rounded.FolderOpen),
     SETTINGS("设置", Icons.Rounded.Tune),
@@ -146,6 +150,7 @@ fun JiuLiApp(runtime: RuntimeManager, protocols: ProtocolController, appearance:
     val fadeDuration = motionDuration(200)
     fun navigate(destination: Page) { contentFocused = false; page = destination }
     val detail = page == Page.MESSAGE && conversationOpen
+    val navigationSource = dev.chrisbanes.haze.rememberHazeState(blurEnabled = android.os.Build.VERSION.SDK_INT >= 31)
     val glass = LocalGlassEnabled.current
     val backdrop = LocalBackdropEnabled.current
     BackHandler(page != Page.HOME && !detail) { if (contentFocused) contentFocused = false else navigate(Page.HOME) }
@@ -185,49 +190,57 @@ fun JiuLiApp(runtime: RuntimeManager, protocols: ProtocolController, appearance:
                         colors = TopAppBarDefaults.topAppBarColors(containerColor = if (backdrop) Color.Transparent else MaterialTheme.colorScheme.background),
                     )
                 },
-                bottomBar = {
-                    if (!wide && !detail && !contentFocused) {
-                        if (glass) GlassBottomBar(Page.entries.map { GlassNavItem(it.title, it.icon) }, page.ordinal, { navigate(Page.entries[it]) })
-                        else Surface(shadowElevation = 5.dp) {
-                            NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
-                                Page.entries.forEach { item ->
-                                    val selected = page == item
-                                    val scale by animateFloatAsState(if (selected) 1.08f else 1f, tween(duration), label = "navigation-icon")
-                                    NavigationBarItem(selected = selected, onClick = { navigate(item) },
-                                        icon = { Icon(item.icon, null, Modifier.size(23.dp).scale(scale)) },
-                                        label = { Text(item.title, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal) },
-                                        colors = NavigationBarItemDefaults.colors(
-                                            selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                            selectedTextColor = MaterialTheme.colorScheme.primary,
-                                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        ))
+                contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+            ) { insets ->
+                val showNavigation = !wide && !detail && !contentFocused &&
+                    WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) == 0
+                val clearance = if (showNavigation) 86.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() else 0.dp
+                Box(Modifier.padding(insets).consumeWindowInsets(insets).fillMaxSize()) {
+                    Box(Modifier.fillMaxSize().hazeSource(navigationSource).then(entranceMotion(page))) {
+                        CompositionLocalProvider(LocalNavigationClearance provides clearance) {
+                            pageStates.SaveableStateProvider(page.name) {
+                                when (page) {
+                                    Page.HOME -> HomeScreen(state, protocolState, start, stop, prepareInstall,
+                                        { navigate(Page.ENV) }, { navigate(Page.MESSAGE) }, { navigate(Page.FILES) }, restart,
+                                        { managementTab = it; showManagement = true }, runtime)
+                                    Page.AI -> AiScreen(protocols) { route ->
+                                        when (route) {
+                                            "plugins", "database", "versions", "accounts" -> {
+                                                managementTab = when (route) {
+                                                    "database" -> ManagementTab.DATABASE; "versions" -> ManagementTab.VERSIONS
+                                                    "accounts" -> ManagementTab.ACCOUNTS; else -> ManagementTab.PLUGINS
+                                                }; showManagement = true
+                                            }
+                                            else -> navigate(when (route) {
+                                                "home" -> Page.HOME; "messages" -> Page.MESSAGE; "files" -> Page.FILES
+                                                "environment" -> Page.ENV; "settings" -> Page.SETTINGS; else -> Page.AI
+                                            })
+                                        }
+                                    }
+                                    Page.ENV -> EnvironmentScreen(state, runtime, prepareInstall, start, stop, restart, workspaceActions,
+                                        contentFocused) { contentFocused = it }
+                                    Page.MESSAGE -> MessagesScreen(protocolState, protocols) { conversationOpen = it }
+                                    Page.FILES -> FilesScreen(state, runtime, workspaceActions, contentFocused) { contentFocused = it }
+                                    Page.SETTINGS -> SettingsScreen(state, protocolState, appearance, onAppearance, runtime::setHeap,
+                                        workspaceActions, { navigate(Page.MESSAGE) }, openDocs)
                                 }
                             }
                         }
                     }
-                },
-            ) { insets ->
-                Box(Modifier.padding(insets).consumeWindowInsets(insets).fillMaxSize().then(entranceMotion(page)), contentAlignment = Alignment.TopCenter) {
-                    pageStates.SaveableStateProvider(page.name) {
-                        when (page) {
-                            Page.HOME -> HomeScreen(state, protocolState, start, stop, prepareInstall,
-                                { navigate(Page.ENV) }, { navigate(Page.MESSAGE) }, { navigate(Page.FILES) }, restart,
-                                { managementTab = it; showManagement = true }, runtime)
-                            Page.ENV -> EnvironmentScreen(state, runtime, prepareInstall, start, stop, restart, workspaceActions,
-                                contentFocused) { contentFocused = it }
-                            Page.MESSAGE -> MessagesScreen(protocolState, protocols) { conversationOpen = it }
-                            Page.FILES -> FilesScreen(state, runtime, workspaceActions, contentFocused) { contentFocused = it }
-                            Page.SETTINGS -> SettingsScreen(state, protocolState, appearance, onAppearance, runtime::setHeap,
-                                workspaceActions, { navigate(Page.MESSAGE) }, openDocs)
+                    if (showNavigation) Box(Modifier.align(Alignment.BottomCenter)) {
+                        if (glass) CompositionLocalProvider(com.hlz7.jiuli.ui.glass.LocalGlassSource provides navigationSource) {
+                            GlassBottomBar(Page.entries.map { GlassNavItem(it.title, it.icon) }, page.ordinal, { navigate(Page.entries[it]) })
+                        } else NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                            Page.entries.forEach { item -> NavigationBarItem(page == item, { navigate(item) },
+                                icon = { Icon(item.icon, null, Modifier.size(22.dp)) }, label = { Text(item.title) }) }
                         }
                     }
                 }
             }
         }
     }
-    if (showManagement) ManagementScreen(runtime, protocols, managementTab) { showManagement = false }
+    if (showManagement) ManagementScreen(runtime, protocols, managementTab,
+        onAssistant = { showManagement = false; navigate(Page.AI) }) { showManagement = false }
     pendingStart?.let { action ->
         AlertDialog(onDismissRequest = { pendingStart = null }, icon = { Icon(Icons.Rounded.Terminal, null) },
             title = { Text("先结束交互终端？") },

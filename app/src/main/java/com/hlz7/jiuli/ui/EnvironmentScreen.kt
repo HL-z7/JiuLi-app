@@ -83,7 +83,7 @@ fun EnvironmentScreen(state: RuntimeState, runtime: RuntimeManager, onInstall: (
             translationY = (1f - entrance.value) * 12.dp.toPx()
         }) {
             val selected = tab
-            if (selected == 0) LazyColumn(Modifier.fillMaxSize(), state = overview, contentPadding = PaddingValues(20.dp, 0.dp, 20.dp, 24.dp),
+            if (selected == 0) LazyColumn(Modifier.fillMaxSize(), state = overview, contentPadding = PaddingValues(20.dp, 0.dp, 20.dp, 24.dp + LocalNavigationClearance.current),
                 verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 item {
                     Panel {

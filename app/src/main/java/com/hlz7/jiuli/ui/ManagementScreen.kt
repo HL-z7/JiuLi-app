@@ -4,6 +4,9 @@ import android.os.Debug
 import android.util.Base64
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -20,6 +23,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -40,7 +45,8 @@ enum class ManagementTab(val title: String) {
 private typealias Operation = (String, suspend () -> Unit) -> Unit
 
 @Composable
-fun ManagementScreen(runtime: RuntimeManager, protocols: ProtocolController, initialTab: ManagementTab = ManagementTab.PLUGINS, onDismiss: () -> Unit) {
+fun ManagementScreen(runtime: RuntimeManager, protocols: ProtocolController, initialTab: ManagementTab = ManagementTab.PLUGINS,
+    onAssistant: (() -> Unit)? = null, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val local = remember { LocalManagement(context) }
     val connections by protocols.state.collectAsStateWithLifecycle()
@@ -53,6 +59,17 @@ fun ManagementScreen(runtime: RuntimeManager, protocols: ProtocolController, ini
     var confirmation by remember { mutableStateOf<Pair<String, suspend () -> Unit>?>(null) }
     val api = remember(target) { target?.let(::PanelApi) }
     val scope = rememberCoroutineScope()
+    var installedCount by remember { mutableStateOf("—") }
+    var recycledCount by remember { mutableStateOf("—") }
+    var databaseCount by remember { mutableStateOf("—") }
+    LaunchedEffect(revision, target) {
+        if (target == null) try {
+            val plugins = local.plugins()
+            installedCount = plugins.count { !it.recycled }.toString()
+            recycledCount = plugins.count { it.recycled }.toString()
+            databaseCount = local.databaseFiles().size.toString()
+        } catch (_: Exception) { installedCount = "—"; databaseCount = "—"; recycledCount = "—" }
+    }
     val run: Operation = { label, action ->
         if (!busy) scope.launch {
             busy = true; error = null; result = "$label…"
@@ -67,12 +84,15 @@ fun ManagementScreen(runtime: RuntimeManager, protocols: ProtocolController, ini
     CompositionLocalProvider(LocalManagementFeedback provides ManagementFeedback(busy, error, result)) {
     Dialog(onDismissRequest = { if (!busy) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+            Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = .5f), MaterialTheme.colorScheme.background,
+                MaterialTheme.colorScheme.surfaceContainerLow))).windowInsetsPadding(WindowInsets.safeDrawing)) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("管理工作台", style = MaterialTheme.typography.headlineSmall)
-                        Text(target?.let { "远程 · ${it.selfId}" } ?: "本机 JiuLi", style = MaterialTheme.typography.bodySmall)
+                        Text("管理工作台", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                        Text("维护、扩展与恢复", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    if (onAssistant != null) IconButton(onClick = onAssistant, enabled = !busy) { Icon(Icons.Rounded.AutoAwesome, "用 AI 诊断当前问题") }
                     IconButton(onClick = { revision++ }, enabled = !busy) { Icon(Icons.Rounded.Refresh, "刷新工作台") }
                     IconButton(onClick = onDismiss, enabled = !busy) { Icon(Icons.Rounded.Close, "关闭工作台") }
                 }
@@ -85,10 +105,36 @@ fun ManagementScreen(runtime: RuntimeManager, protocols: ProtocolController, ini
                 }
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(ManagementTab.entries.filter { it != ManagementTab.OVERVIEW }) { item ->
-                        FilterChip(tab == item, { if (!busy) { tab = item; error = null; result = null } },
-                            { Text(item.title) }, enabled = !busy)
+                        val active = tab == item
+                        Surface(onClick = { if (!busy) { tab = item; error = null; result = null } },
+                            shape = RoundedCornerShape(18.dp), enabled = !busy,
+                            color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface.copy(alpha = .65f),
+                            border = BorderStroke(1.dp, if (active) MaterialTheme.colorScheme.primary.copy(alpha = .6f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = .4f))) {
+                            Column(Modifier.width(100.dp).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(when (item) {
+                                    ManagementTab.PLUGINS -> Icons.Rounded.Extension
+                                    ManagementTab.DATABASE -> Icons.Rounded.Storage
+                                    ManagementTab.VERSIONS -> Icons.Rounded.History
+                                    else -> Icons.Rounded.ManageAccounts
+                                }, null, Modifier.size(21.dp), tint = MaterialTheme.colorScheme.primary)
+                                Text(item.title, style = MaterialTheme.typography.labelLarge)
+                                Text(when (item) {
+                                    ManagementTab.PLUGINS -> "$installedCount 已安装 · $recycledCount 回收"
+                                    ManagementTab.DATABASE -> "$databaseCount 个本机数据库"
+                                    ManagementTab.VERSIONS -> "分支 · 标签 · 检查点"
+                                    else -> "${connections.configs.size} 个协议连接"
+                                }, style = MaterialTheme.typography.labelSmall, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
                     }
                 }
+                Text(when (tab) {
+                    ManagementTab.PLUGINS -> "发现扩展 · 管理文档与历史版本 · 回收站恢复"
+                    ManagementTab.DATABASE -> "浏览表与记录 · SQL 工作区 · 备份与还原"
+                    ManagementTab.VERSIONS -> "检查本地修改 · 比较提交 · 回退到可靠版本"
+                    ManagementTab.ACCOUNTS -> "协议连接 · 登录状态 · 账号资料与管理"
+                    else -> "查看运行状态"
+                }, Modifier.padding(horizontal = 18.dp, vertical = 10.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 error?.let { ErrorNotice(it, Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) }
                 result?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp),

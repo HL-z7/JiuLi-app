@@ -33,7 +33,7 @@ fun SettingsScreen(state: RuntimeState, protocols: ProtocolUiState, appearance: 
     var selected by rememberSaveable { mutableStateOf<SettingPage?>(null) }
     val context = LocalContext.current
     val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + LocalNavigationClearance.current), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { WorkspaceHeader("设置", "JiuLi $version") }
         item { SectionHeading("显示与交互") }
         item { LinkRow(Icons.Rounded.Palette, "外观与动效", "背景裁剪、配色、磨砂、性能选项", { selected = SettingPage.APPEARANCE }) }

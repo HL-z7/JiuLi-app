@@ -164,7 +164,7 @@ private fun SessionList(state: ProtocolUiState, controller: ProtocolController, 
                 .let { if (sortByName) it.sortedBy { row -> options.alias(state.historyProfileKey, row.id).ifBlank { row.title }.lowercase() } else it }
                 .sortedByDescending { options.pinned(state.historyProfileKey, it.id) }
         }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 8.dp)) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 8.dp + LocalNavigationClearance.current)) {
             if (sessions.isEmpty() && !searching) item {
                 EmptyPanel(Icons.AutoMirrored.Rounded.Message, if (query.isBlank()) "连接你的消息账号" else "没有找到相关会话",
                     "支持 OneBot 11、NapCat 和 icqq-web；可管理连接或查看离线记录。",

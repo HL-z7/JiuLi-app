@@ -41,6 +41,7 @@ class FeatureChecks(private val owner: Instrumentation) {
             "真实触摸回滚、复制、代码双指缩放与中文替换" to { InteractionChecks(owner).run() },
             "忙碌残留恢复、真实锁等待取消与连续新建终端" to ::terminalRecovery,
             "取消阻塞 Git TLS 操作后及时释放运行锁" to ::cancelGit,
+            "独立 AI 工具链、写入确认拒绝取消、工作区隔离与加密持久化" to { AiChecks(owner).run() },
         )
         checks.forEach { (name, test) ->
             try { test(); results += "PASS $name" }
@@ -319,7 +320,7 @@ class FeatureChecks(private val owner: Instrumentation) {
             helper.write("\u0003")
             helper.write("printf 'CTRL_OK\\n'\r")
             await { helper.state.value.transcript.lineSequence().any { it.trim() == "CTRL_OK" } }
-        } finally { helper.stop(); await { !helper.state.value.running && !helper.state.value.closing } }
+        } finally { helper.stop(); await(timeoutSeconds = 90) { !helper.state.value.running && !helper.state.value.closing } }
     }
     private fun terminalRecovery(): Unit = runBlocking {
         val runtime = RuntimeManager.get(testContext)
@@ -338,7 +339,7 @@ class FeatureChecks(private val owner: Instrumentation) {
             terminal.write("printf 'RECOVERED_BUSY\\n'\r")
             await { terminal.state.value.transcript.contains("RECOVERED_BUSY\r\n") }
             check(!runtime.state.value.busy)
-            terminal.stop(); await { !terminal.state.value.running && !terminal.state.value.closing }
+            terminal.stop(); await(timeoutSeconds = 90) { !terminal.state.value.running && !terminal.state.value.closing }
             val locked = kotlinx.coroutines.CompletableDeferred<Unit>()
             holder = launch(kotlinx.coroutines.Dispatchers.IO) {
                 runtime.withStoppedFiles { locked.complete(Unit); release.await() }
@@ -346,18 +347,18 @@ class FeatureChecks(private val owner: Instrumentation) {
             locked.await()
             terminal.start(); delay(200)
             check(terminal.state.value.opening) { "真实文件操作未完成时不应绕过锁" }
-            terminal.stop(); await { !terminal.state.value.running && !terminal.state.value.closing }
+            terminal.stop(); await(timeoutSeconds = 90) { !terminal.state.value.running && !terminal.state.value.closing }
             release.complete(Unit); holder.join()
             repeat(3) {
                 terminal.start()
                 await { !terminal.state.value.opening && terminal.state.value.transcript.contains("❯") }
-                terminal.stop(); await { !terminal.state.value.running && !terminal.state.value.closing }
+                terminal.stop(); await(timeoutSeconds = 90) { !terminal.state.value.running && !terminal.state.value.closing }
                 delay(1100)
             }
         } finally {
             release.complete(Unit); holder?.cancelAndJoin()
             terminal.stop()
-            await { !terminal.state.value.running && !terminal.state.value.closing }
+            await(timeoutSeconds = 90) { !terminal.state.value.running && !terminal.state.value.closing }
             if (mutable.value.busy) mutable.value = mutable.value.copy(busy = false)
         }
     }
@@ -436,8 +437,10 @@ class FeatureChecks(private val owner: Instrumentation) {
             testContext.getSharedPreferences(updateName, 0).edit().clear().commit()
         }
     }
-    private fun await(condition: () -> Boolean) {
-        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+    // Shared SAF export may outlive shell shutdown; match the App's 90-second close/sync budget.
+    // Prompt, PTY IO and operation cancellation checks retain their short independent timeouts.
+    private fun await(timeoutSeconds: Long = 20, condition: () -> Boolean) {
+        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
         while (!condition()) { check(System.nanoTime() < end) { "等待验证条件超时" }; Thread.sleep(100) }
     }
 }

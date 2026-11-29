@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -37,10 +38,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.HazeInputScale
 import dev.chrisbanes.haze.hazeEffect
 
 @Composable
@@ -77,7 +80,12 @@ private fun GlassSurface(
             tint = HazeTint(colors.glass.copy(alpha = tokens.glassOpacity)), noiseFactor = 0f,
             fallbackTint = HazeTint(colors.glass.copy(alpha = tokens.fallbackOpacity)))
     }
-    val frosting = if (realBlur) Modifier.hazeEffect(state = source, style = style)
+    val frosting = if (realBlur) Modifier.hazeEffect(state = source, style = style) {
+        // Small glass controls only need a half-resolution input. Avoid a full-screen
+        // offscreen allocation when the navigation source contains a scrolling page.
+        inputScale = HazeInputScale.Fixed(0.5f)
+        expandLayerBounds = false
+    }
         else Modifier.background(colors.glass.copy(alpha = if (source?.blurEnabled == true) tokens.glassOpacity else tokens.fallbackOpacity))
     val interaction = if (onClick == null) Modifier else Modifier.clickable(
         interactionSource = interactions, indication = LocalIndication.current,
@@ -153,10 +161,17 @@ data class GlassNavItem(val label: String, val icon: ImageVector)
 
 @Composable
 fun GlassBottomBar(items: List<GlassNavItem>, selectedIndex: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
-    require(items.isNotEmpty() && items.size <= 5 && selectedIndex in items.indices)
+    require(items.isNotEmpty() && items.size <= 6 && selectedIndex in items.indices)
     val tokens = LocalGlassTokens.current
     val colors = LocalGlassPalette.current
-    GlassSurface(modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = tokens.outerMargin, vertical = tokens.gap), tokens.barRadius) {
+    val select by rememberUpdatedState(onSelect)
+    GlassSurface(modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = tokens.outerMargin, vertical = tokens.gap)
+        .pointerInput(items.size) {
+            detectHorizontalDragGestures { change, _ ->
+                select((change.position.x / size.width * items.size).toInt().coerceIn(items.indices))
+                change.consume()
+            }
+        }, tokens.barRadius) {
         Row(Modifier.fillMaxWidth().selectableGroup().padding(tokens.gap), horizontalArrangement = Arrangement.spacedBy(tokens.gap)) {
             items.forEachIndexed { index, item ->
                 val selected = index == selectedIndex

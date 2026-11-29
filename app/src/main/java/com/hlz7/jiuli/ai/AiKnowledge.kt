@@ -1,0 +1,55 @@
+package com.hlz7.jiuli.ai
+
+data class KnowledgeNode(val id: String, val branch: String, val title: String, val route: String, val body: String)
+
+/** Versioned, searchable product knowledge. Real local files/logs take precedence over these notes. */
+object AiKnowledge {
+    val nodes = listOf(
+        KnowledgeNode("dashboard", "应用 / 运行", "仪表盘与本机／远程", "home",
+            "首页选择本机或已配置的 icqq-web 远程源；选择会保存。启动、停止和重启在首页。本机框架与远程协议面板是不同服务。远程仪表盘只支持 icqq-web 管理接口。"),
+        KnowledgeNode("environment", "应用 / 运行", "环境安装与启动失败", "environment",
+            "环境页提供独立安装进度、日志和协议安装。先检查运行环境是否已安装，再看日志。框架启动前需要结束交互终端和文件同步。不要自动重装或删除运行数据。"),
+        KnowledgeNode("terminal", "应用 / 运行", "交互终端和运行日志", "environment",
+            "运行日志里的输入发送给框架 stdin；交互终端是真正持久 PTY，可执行 shell 命令，当前目录默认 /root/jiuli。新建会话等待时可取消。终端支持历史、选字复制、字号和全屏。命令执行与框架 stdin 不可混为一谈。"),
+        KnowledgeNode("workspace", "应用 / 文件", "共享目录与安装目录", "files",
+            "设置或环境页选择共享目录，框架仍在应用内部 Linux 文件系统执行；共享目录是 config/data/plugins 的导入导出副本。停止框架和终端后同步。共享副本可能不带 .git。git clone 插件应进入 /root/jiuli/plugins。"),
+        KnowledgeNode("editor", "应用 / 文件", "文件编辑与恢复", "files",
+            "文件页可选运行或共享来源。编辑器支持中文查找替换、格式化、高亮、撤回、行号和双指缩放。保存前会备份并检查 revision，冲突应重新读文件，不能盲目覆盖。外部编辑器通过文件页打开。"),
+        KnowledgeNode("appearance", "应用 / 设置", "玻璃、背景图与主题", "settings",
+            "设置→外观：浅深色、主题色、玻璃透明度、模糊半径、自定义背景裁剪、开屏背景、减少动效、字号。Android 12 以下用高不透明度降级。底部导航允许页面内容在背后滑动。"),
+        KnowledgeNode("updates", "应用 / 设置", "App 更新与下载源", "settings",
+            "设置→App 更新：配置 GitHub 仓库、可选密钥和下载代理。App 更新源与 NapCat 安装源独立；私库令牌加密保存，不能放进 URL、日志或交给模型。下载包需要校验摘要。"),
+        KnowledgeNode("storage", "应用 / 设置", "存储清理", "settings",
+            "设置→管理存储可按下载缓存、媒体、备份、终端历史、回收站等分类清理。回收站彻底清理后无法恢复。只读诊断不应清理存储。"),
+        KnowledgeNode("plugins", "管理 / 插件", "安装、历史版本与回收站", "plugins",
+            "工作台→插件：市场搜索、仓库安装、更新、指定 ref、查看 Markdown 文档、Git 历史、版本切换、移到回收站、恢复与多选清理。重装先下载校验，再归档旧目录并保留 config/data/.env。缺依赖先读 package.json 与错误堆栈。"),
+        KnowledgeNode("database", "管理 / 数据", "数据库编辑", "database",
+            "工作台→数据库提供库表浏览、分页、只读 SQL、修改前备份和备份恢复。查询仅使用 SELECT/WITH/EXPLAIN。SQLITE_CORRUPT 先保留原文件和备份，检查文件是否截断，不直接重建。"),
+        KnowledgeNode("versions", "管理 / 版本", "框架／插件版本", "versions",
+            "工作台→版本管理可查看 Git 状态、分支标签、历史和检查点，切换前检查本地修改。JiuLi master 是源码，release 是预编译产物，lib/core 是构建输出。源码修改要 pnpm exec tsc；不要把 release 当源码目录。"),
+        KnowledgeNode("accounts", "管理 / 账号", "账号与协议", "accounts",
+            "消息页管理 OneBot 11/NapCat/icqq-web 连接；工作台账号管理使用 icqq-web 对应服务端能力。OneBot 连接需区分 HTTP action 与事件 WebSocket、正向或反向连接，核对端口、token、自身账号和手机可达地址。手机的 localhost 是手机自己。"),
+        KnowledgeNode("chat", "消息 / 聊天", "图片、引用、转发与表情", "messages",
+            "聊天支持文本图片、语音/文件内容、引用、@、合并转发及嵌套内容、戳一戳、撤回、资料、群成员、群文件、搜索、媒体列表、本地表情保存。不同协议支持的动作不同；不要虚构不支持的标准接口或代替用户发送测试消息。"),
+        KnowledgeNode("framework", "框架 / 入门", "JiuLi 路径与命令", "files",
+            "框架根目录有 package.json、jiuli、plugins、config、data。默认配置在 config/default_config，实际配置先通过 list_files 确认。CLI 有 node jiuli status、deps --dry、tune --show、list；插件 import 缺依赖可先诊断再 node jiuli deps。文档 https://hlz7.com/jiuli/。"),
+        KnowledgeNode("login", "框架 / 故障", "登录超时与协议连接", "messages",
+            "登录失败先查协议进程、网络和代理。坏代理可能表现为 token 过期、验证码循环、启动卡住或握手超时。先读日志和配置、确认实际服务地址，再提出修改。不要把私有令牌打印或发到诊断上下文。"),
+        KnowledgeNode("ai", "助手 / 使用", "独立 AI 与工具链", "assistant",
+            "助手独立保存模型接口、加密密钥、工作区与会话。兼容 OpenAI Chat Completions 格式的第三方接口；支持流式和多轮工具调用。工作区隔离文件权限；读取可直接运行，写文件、命令和版本操作逐次确认。新会话清空模型历史，不删除工作区文件。"),
+    )
+    fun tree() = nodes.groupBy { it.branch }.entries.joinToString("\n") { (branch, items) ->
+        "$branch\n" + items.joinToString("\n") { "  ${it.id} · ${it.title} → ${it.route}" }
+    }
+    fun search(query: String): String {
+        val words = buildList {
+            addAll(query.lowercase().split(Regex("\\s+")).filter { it.isNotBlank() })
+            Regex("[\\p{IsHan}]{2,}").findAll(query).forEach { match -> addAll(match.value.windowed(2)) }
+        }.distinct()
+        return nodes.sortedByDescending { node -> words.sumOf {
+            (if (node.title.lowercase().contains(it)) 4 else 0) + (if (node.body.lowercase().contains(it)) 1 else 0)
+        } }
+            .filter { words.isEmpty() || words.any { word -> "$it".lowercase().contains(word) } }.take(8)
+            .joinToString("\n\n") { "${it.branch} / ${it.title}\n入口：${it.route}\n${it.body}" }.ifBlank { "没有匹配项，可先读取知识树目录。" }
+    }
+}

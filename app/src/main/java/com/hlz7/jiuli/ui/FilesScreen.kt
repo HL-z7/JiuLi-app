@@ -119,7 +119,7 @@ fun FilesScreen(state: RuntimeState, runtime: RuntimeManager, actions: Workspace
         if (shared && state.workspaceName == null) EmptyPanel(Icons.Rounded.FolderShared, "选择共享目录", "数据和插件可通过外部文件管理器查看。",
             action = { Button(onClick = actions.choose) { Text("选择文件夹") } }, modifier = Modifier.weight(1f))
         else if (filtered.isEmpty() && !loading) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text(if (query.isBlank()) "这个目录为空" else "没有匹配文件") }
-        else if (grid) LazyVerticalGrid(GridCells.Adaptive(140.dp), Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(8.dp)) {
+        else if (grid) LazyVerticalGrid(GridCells.Adaptive(140.dp), Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 8.dp + LocalNavigationClearance.current)) {
             items(filtered.size, key = { filtered[it].name }) { index ->
                 val file = filtered[index]
                 Surface(onClick = { open(file) }, enabled = !loading, color = MaterialTheme.colorScheme.surface.copy(alpha = .55f), modifier = Modifier.padding(4.dp), shape = RoundedCornerShape(16.dp)) {
@@ -130,7 +130,7 @@ fun FilesScreen(state: RuntimeState, runtime: RuntimeManager, actions: Workspace
                     }
                 }
             }
-        } else LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 8.dp)) {
+        } else LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 8.dp + LocalNavigationClearance.current)) {
             items(filtered, key = { it.name }) { file ->
                 Surface(onClick = { open(file) }, enabled = !loading, color = MaterialTheme.colorScheme.surface.copy(alpha = .4f)) {
                     Row(Modifier.fillMaxWidth().heightIn(min = if (LocalAppearance.current.compactLists) 62.dp else 78.dp).padding(horizontal = 16.dp, vertical = 8.dp),

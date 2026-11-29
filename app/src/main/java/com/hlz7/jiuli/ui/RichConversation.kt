@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -28,6 +29,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.hlz7.jiuli.protocol.*
@@ -63,6 +66,11 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
     var targetPicker by remember { mutableStateOf(false) }
     var members by remember { mutableStateOf(false) }
     var faces by remember { mutableStateOf(false) }
+    var expandedComposer by rememberSaveable { mutableStateOf(false) }
+    var rawComposer by remember { mutableStateOf(false) }
+    var rawDraft by rememberSaveable { mutableStateOf("""[{"type":"text","data":{"text":""}}]""") }
+    var newBelow by remember(openId) { mutableIntStateOf(0) }
+    var lastCount by remember(openId) { mutableIntStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     var inspection by remember { mutableStateOf<String?>(null) }
@@ -78,7 +86,9 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
             if (firstScroll || closeToBottom || messages.last().isOutgoing) {
                 if (firstScroll || !motion) list.scrollToItem(messages.lastIndex) else list.animateScrollToItem(messages.lastIndex)
                 firstScroll = false
-            }
+                newBelow = 0
+            } else if (messages.size > lastCount) newBelow += messages.size - lastCount
+            lastCount = messages.size
         }
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -155,8 +165,9 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
         if (messages.isEmpty()) EmptyPanel(Icons.Rounded.ChatBubbleOutline, if (session == null) "正在读取消息" else "从第一句开始",
             if (online) "接收和发送的消息会显示在这里。" else "连接协议端后可以收发消息。", modifier = Modifier.weight(1f))
-        else LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        else Box(Modifier.weight(1f).fillMaxWidth()) {
+        LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
             itemsIndexed(messages, key = { _, row -> MessageIdentity.messageKey(row) }) { index, message ->
                 val key = MessageIdentity.messageKey(message)
                 val toggle = { selected = if (key in selected) selected - key else (selected + key).take(20) }
@@ -174,7 +185,13 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
                     }, Modifier.animateItem(fadeInSpec = tween(motionDuration(140)), placementSpec = tween(motionDuration(180))))
             }
         }
-        Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f), shadowElevation = 3.dp) {
+        if (list.canScrollForward) FilledTonalButton(onClick = { scope.launch { list.animateScrollToItem(messages.lastIndex); newBelow = 0 } },
+            modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp)) {
+            Icon(Icons.Rounded.KeyboardArrowDown, null, Modifier.size(18.dp))
+            Text(if (newBelow > 0) "$newBelow 条新消息" else "回到最新")
+        }
+        }
+        Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f), shadowElevation = 0.dp) {
             Column(Modifier.imePadding()) {
                 if (selected.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = { selected = emptyList() }) { Text("取消") }
@@ -205,15 +222,26 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
                     }
                     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 9.dp), verticalAlignment = Alignment.Bottom,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        IconButton(onClick = { attachMenu = true }, enabled = online) { Icon(Icons.Rounded.AddCircleOutline, "附件与聊天工具") }
-                        OutlinedTextField(draft, { draft = it }, Modifier.weight(1f), enabled = online, maxLines = 6,
-                            placeholder = { Text(if (online) "说点什么…" else "连接协议后可发送") }, shape = RoundedCornerShape(14.dp))
-                        IconButton(onClick = { stickers = true }) { Icon(Icons.Rounded.AddReaction, "表情库") }
+                        Surface(Modifier.weight(1f), color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .55f), shape = RoundedCornerShape(20.dp)) {
+                            BasicTextField(draft, { draft = it }, Modifier.fillMaxWidth().heightIn(min = 46.dp).padding(horizontal = 16.dp, vertical = 12.dp),
+                                enabled = online, maxLines = 5, textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                                cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                                decorationBox = { inner -> Box { if (draft.isEmpty()) Text(if (online) "说点什么…" else "连接协议后可发送", color = MaterialTheme.colorScheme.onSurfaceVariant); inner() } })
+                        }
                         FilledIconButton(onClick = { send() }, enabled = online && !state.sending &&
                             (draft.isNotBlank() || attachments.isNotEmpty() || extras.isNotEmpty()), modifier = Modifier.size(48.dp)) {
                             if (state.sending) CircularProgressIndicator(Modifier.size(18.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 2.dp)
                             else Icon(Icons.AutoMirrored.Rounded.Send, "发送消息")
                         }
+                    }
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                        ChatTool(Icons.Rounded.Image, "相册", online) { selectingImageFor = state.historyProfileKey to openId; picker.launch("image/*") }
+                        ChatTool(Icons.Rounded.EmojiEmotions, "QQ 表情", online) { faces = true }
+                        ChatTool(Icons.Rounded.AddReaction, "表情库", true) { stickers = true }
+                        if (session?.isGroup == true) ChatTool(Icons.Rounded.AlternateEmail, "成员", online) { members = true }
+                        ChatTool(Icons.Rounded.Search, "查找", true) { tools = 0 }
+                        ChatTool(Icons.Rounded.OpenInFull, "展开", online) { expandedComposer = true }
+                        ChatTool(Icons.Rounded.AddCircleOutline, "更多", online) { attachMenu = true }
                     }
                 }
             }
@@ -227,6 +255,11 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
             }) { Icon(Icons.Rounded.Image, null); Spacer(Modifier.width(12.dp)); Text("选择图片") }
             TextButton(onClick = { attachMenu = false; stickers = true }) { Icon(Icons.Rounded.AddReaction, null); Spacer(Modifier.width(12.dp)); Text("本地表情库") }
             TextButton(onClick = { attachMenu = false; faces = true }) { Icon(Icons.Rounded.EmojiEmotions, null); Spacer(Modifier.width(12.dp)); Text("QQ 表情") }
+            TextButton(onClick = { attachMenu = false; rawComposer = true }) { Icon(Icons.Rounded.DataObject, null); Spacer(Modifier.width(12.dp)); Text("标准消息段编辑器") }
+            TextButton(onClick = { attachMenu = false; tools = 1 }) { Icon(Icons.Rounded.PermMedia, null); Spacer(Modifier.width(12.dp)); Text("图片、语音、视频与文件") }
+            if (session?.isGroup == true) TextButton(onClick = { attachMenu = false; tools = 3 }) {
+                Icon(Icons.Rounded.FolderOpen, null); Spacer(Modifier.width(12.dp)); Text("群文件管理")
+            }
             if (session?.isGroup == true) TextButton(onClick = { attachMenu = false; members = true }) {
                 Icon(Icons.Rounded.AlternateEmail, null); Spacer(Modifier.width(12.dp)); Text("群成员与 @ 提及")
             }
@@ -238,6 +271,35 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
             }) { Icon(Icons.Rounded.TouchApp, null); Spacer(Modifier.width(12.dp)); Text("戳一戳") }
         }
     }
+    if (expandedComposer) Dialog(onDismissRequest = { expandedComposer = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Column(Modifier.safeDrawingPadding().imePadding()) {
+                WorkspaceHeader("编辑消息", session?.title) {
+                    IconButton(onClick = { expandedComposer = false }) { Icon(Icons.Rounded.CloseFullscreen, "收起消息编辑器") }
+                    TextButton(onClick = { send(); expandedComposer = false }, enabled = online && !state.sending && draft.isNotBlank()) { Text("发送") }
+                }
+                OutlinedTextField(draft, { draft = it }, Modifier.weight(1f).fillMaxWidth().padding(12.dp), placeholder = { Text("输入消息内容") })
+                Text("与聊天输入框共享草稿；收起后保留附件和引用。", Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+    if (rawComposer) AlertDialog(onDismissRequest = { rawComposer = false }, title = { Text("标准消息段") }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("编辑 OneBot 风格消息数组。内容由当前协议兼容层转换，是否支持取决于协议端。", style = MaterialTheme.typography.bodySmall)
+            OutlinedTextField(rawDraft, { rawDraft = it }, Modifier.fillMaxWidth().heightIn(min = 180.dp, max = 320.dp), textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace))
+            error?.let { ErrorNotice(it) }
+        }
+    }, confirmButton = { TextButton(onClick = {
+        scope.launch {
+            try {
+                require(rawDraft.length <= 100_000)
+                val content = JSONArray(rawDraft)
+                require(content.length() in 1..64 && MessageContent.parse(content).size == content.length()) { "请输入有效的消息段数组" }
+                if (controller.sendSegments(content, session, state.historyProfileKey)) { rawComposer = false; error = null }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { error = failure.message }
+        }
+    }, enabled = online && !state.sending) { Text("发送这些消息段") } }, dismissButton = { TextButton(onClick = { rawComposer = false }) { Text("取消") } })
     if (stickers) StickerPicker(onDismiss = { stickers = false }, onSelect = {
         if (attachments.size < 3) attachments = attachments + it else error = "每条消息最多附带 3 张图片"
     })
@@ -251,37 +313,65 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
         }
     }, confirmButton = { TextButton(onClick = { faces = false }) { Text("关闭") } })
     messageMenu?.let { message ->
-        AlertDialog(onDismissRequest = { messageMenu = null }, title = { Text(message.senderName.ifBlank { "消息操作" }) }, text = {
-            Column {
-                Text(message.text.take(180), maxLines = 4, style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = { replyId = message.id; replyLabel = "${message.senderName}：${message.text.take(100)}"; messageMenu = null },
-                    enabled = online && message.id.isNotBlank()) { Text("引用回复") }
-                TextButton(onClick = {
-                    context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("消息", message.text.take(120_000)))
-                    messageMenu = null
-                }) { Text("复制消息") }
-                TextButton(onClick = {
-                    messageMenu = null
-                    val profile = state.historyProfileKey
-                    scope.launch {
-                        try {
-                            val content = JSONArray()
-                            MessageContent.parts(message).filter { it.type != "reply" }.forEach { part ->
-                                content.put(if (part.type == "image" && part.value("_app_local").isNotBlank()) media.imageSegment(part.value("_app_local"))
-                                    else JSONObject().put("type", part.type).put("data", part.data))
-                            }
-                            if (controller.sendSegments(content, session, profile)) notice = "已加一复读"
-                        } catch (failure: Exception) { error = failure.message }
+        val actions = mutableListOf<Triple<String, androidx.compose.ui.graphics.vector.ImageVector, () -> Unit>>()
+        fun addAction(title: String, icon: androidx.compose.ui.graphics.vector.ImageVector, click: () -> Unit) {
+            actions.add(Triple(title, icon, click))
+        }
+        if (online && message.id.isNotBlank()) addAction("引用回复", Icons.Rounded.Reply) {
+            replyId = message.id; replyLabel = "${message.senderName}：${message.text.take(100)}"; messageMenu = null
+        }
+        addAction("复制消息", Icons.Rounded.ContentCopy) {
+            context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("消息", message.text.take(120_000))); messageMenu = null
+        }
+        if (online && !state.sending) addAction("加一复读", Icons.Rounded.Repeat) {
+            messageMenu = null
+            val profile = state.historyProfileKey
+            scope.launch {
+                try {
+                    val content = JSONArray()
+                    MessageContent.parts(message).filter { it.type != "reply" }.forEach { part ->
+                        content.put(if (part.type == "image" && part.value("_app_local").isNotBlank()) media.imageSegment(part.value("_app_local"))
+                            else JSONObject().put("type", part.type).put("data", part.data))
                     }
-                }, enabled = online && !state.sending) { Text("加一 / 复读这条消息") }
-                TextButton(onClick = { selected = listOf(MessageIdentity.messageKey(message)); messageMenu = null }, enabled = online) { Text("多选与合并转发") }
-                if (message.isOutgoing) TextButton(onClick = {
-                    messageMenu = null
-                    scope.launch { controller.action("recall", session, JSONObject().put("message_id", message.id), state.historyProfileKey).onFailure { error = it.message } }
-                }, enabled = online && message.id.isNotBlank()) { Text("撤回消息") }
-                TextButton(onClick = { inspection = message.rawJson.ifBlank { message.text }; messageMenu = null }) { Text("查看原始消息段") }
+                    if (controller.sendSegments(content, session, profile)) notice = "已加一复读"
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (failure: Exception) { error = failure.message }
             }
-        }, confirmButton = { TextButton(onClick = { messageMenu = null }) { Text("关闭") } })
+        }
+        if (online) addAction("多选转发", Icons.Rounded.ForwardToInbox) { selected = listOf(MessageIdentity.messageKey(message)); messageMenu = null }
+        val image = MessageContent.parts(message).firstOrNull { it.type == "image" }
+        if (image != null && config != null && online) addAction("保存表情", Icons.Rounded.AddReaction) {
+            messageMenu = null
+            scope.launch {
+                try { media.saveSticker(image, config); notice = "已保存到本地表情库" }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (failure: Exception) { error = failure.message }
+            }
+        }
+        if (message.isOutgoing && online && message.id.isNotBlank()) addAction("撤回消息", Icons.Rounded.Undo) {
+            messageMenu = null
+            scope.launch { controller.action("recall", session, JSONObject().put("message_id", message.id), state.historyProfileKey).onFailure { error = it.message } }
+        }
+        addAction("原始消息", Icons.Rounded.DataObject) { inspection = message.rawJson.ifBlank { message.text }; messageMenu = null }
+        ModalBottomSheet(onDismissRequest = { messageMenu = null }) {
+            Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text(message.senderName.ifBlank { "消息操作" }, style = MaterialTheme.typography.titleLarge)
+                Text(message.text.take(160), maxLines = 3, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                actions.chunked(3).forEach { row ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        row.forEach { (title, icon, click) ->
+                            Surface(onClick = click, shape = RoundedCornerShape(18.dp), modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                                Column(Modifier.padding(vertical = 16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Icon(icon, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.primary)
+                                    Text(title, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+                        repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+        }
     }
     if (members && session != null) GroupMembersDialog(session, controller, state.historyProfileKey, onDismiss = { members = false },
         onMention = { id, name ->
@@ -339,6 +429,16 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
         AlertDialog(onDismissRequest = { inspection = null }, title = { Text("会话与消息信息") }, text = {
             LazyColumn { item { SelectionContainer { Text(value.take(120_000), style = MaterialTheme.typography.bodySmall) } } }
         }, confirmButton = { TextButton(onClick = { inspection = null }) { Text("关闭") } })
+    }
+}
+
+@Composable
+private fun ChatTool(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, enabled: Boolean, click: () -> Unit) {
+    TextButton(click, enabled = enabled, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Icon(icon, null, Modifier.size(20.dp))
+            Text(label, style = MaterialTheme.typography.labelSmall)
+        }
     }
 }
 

@@ -61,7 +61,7 @@ internal fun ConversationMessageRow(message: MessageEnvelope, previous: MessageE
                     hold = if (session?.isGroup == true && online) mention else null)
                 Spacer(Modifier.width(8.dp))
             }
-            Column(Modifier.widthIn(max = 288.dp).weight(1f, fill = false),
+            Column(Modifier.widthIn(max = 360.dp).weight(1f, fill = false),
                 horizontalAlignment = if (mine) Alignment.End else Alignment.Start, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (!mine) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text(message.senderName.ifBlank { message.senderId }, Modifier.weight(1f, fill = false).combinedClickable(onClick = profile),
@@ -72,7 +72,7 @@ internal fun ConversationMessageRow(message: MessageEnvelope, previous: MessageE
                 Surface(color = when { checked -> MaterialTheme.colorScheme.secondaryContainer
                     mine -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = .96f)
                     else -> MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = .96f) },
-                    shape = RoundedCornerShape(14.dp),
+                    shape = if (mine) RoundedCornerShape(18.dp, 5.dp, 18.dp, 18.dp) else RoundedCornerShape(5.dp, 18.dp, 18.dp, 18.dp),
                     modifier = Modifier.combinedClickable(onClick = { if (selecting) toggle() }, onLongClick = menu)) {
                     Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (quoteId.isNotBlank() || quoteText.isNotBlank()) Surface(
@@ -84,7 +84,7 @@ internal fun ConversationMessageRow(message: MessageEnvelope, previous: MessageE
                         RichMessageContent(message, config, controller, online, hideReply = true)
                     }
                 }
-                if (mine) Text("${formatTime(message.timestamp)} · 已发送", style = MaterialTheme.typography.labelSmall,
+                if (mine) Text(formatTime(message.timestamp), style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (mine) {

@@ -41,7 +41,7 @@ fun HomeScreen(state: RuntimeState, protocols: ProtocolUiState, onStart: () -> U
         catch (failure: Exception) { error = failure.message }
         finally { loading = false }
     }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp + LocalNavigationClearance.current), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             WorkspaceHeader("仪表盘", source?.let { "远程 · ${it.selfId}" } ?: "本机运行与资源") {
                 Box {
