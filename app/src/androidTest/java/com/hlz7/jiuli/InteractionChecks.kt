@@ -8,6 +8,8 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import com.hlz7.jiuli.ui.OfflineBridge
 import com.hlz7.jiuli.ui.offlineWeb
+import com.hlz7.jiuli.runtime.TerminalOutputCursor
+import com.hlz7.jiuli.runtime.TerminalState
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.CountDownLatch
@@ -18,7 +20,11 @@ class InteractionChecks(private val owner: Instrumentation) {
     private class Bridge(private val editor: Boolean) : OfflineBridge {
         val ready = CountDownLatch(1)
         val source = (0 until 5000).joinToString("\n") { "const entry$it = { value: $it, label: '双指缩放测试' };" }
-        var outputSent = false
+        private val cursor = TerminalOutputCursor()
+        private var output = TerminalState(sessionId = "fixture", transcript =
+            (0 until 1000).joinToString("\r\n", postfix = "\r\n") { "终端历史 $it · 中文滚动与自由复制" } +
+                "\u001b[31mERROR colored output\u001b[0m\r\n")
+        @Volatile var resets = 0
         var copied = ""
         @JavascriptInterface override fun initial(): String = JSONObject().put("dark", false).put("fontSize", 14)
             .put("name", "large-fixture.js").put("text", if (editor) source else "").toString()
@@ -29,11 +35,16 @@ class InteractionChecks(private val owner: Instrumentation) {
         @JavascriptInterface fun copy(text: String) { copied = text }
         @JavascriptInterface fun input(text: String) {}
         @JavascriptInterface fun resize(columns: Int, rows: Int) {}
-        @JavascriptInterface fun output(): String = JSONObject().put("reset", false).put("data", if (outputSent) "" else {
-            outputSent = true
-            (0 until 1000).joinToString("\r\n", postfix = "\r\n") { "终端历史 $it · 中文滚动与自由复制" } +
-                "\u001b[31mERROR colored output\u001b[0m\r\n"
-        }).toString()
+        @JavascriptInterface @Synchronized fun output(): String {
+            val delta = cursor.read(output)
+            if (delta.reset) resets++
+            return JSONObject().put("reset", delta.reset).put("data", delta.data).toString()
+        }
+        @Synchronized fun overflow() {
+            val combined = output.transcript + ("high-volume-output-".repeat(4) + "\r\n").repeat(3000)
+            val removed = (combined.length - 200_000).coerceAtLeast(0)
+            output = output.copy(transcript = combined.takeLast(200_000), outputOffset = output.outputOffset + removed)
+        }
     }
     fun run() {
         val host = owner.startActivitySync(android.content.Intent(owner.targetContext, MainActivity::class.java)
@@ -70,6 +81,15 @@ class InteractionChecks(private val owner: Instrumentation) {
             Thread.sleep(100)
             val resized = JSONObject(decoded(eval(web!!, "JSON.stringify(window.JiuLiTerminal.viewport())")))
             check(resized.getInt("top") < resized.getInt("bottom")) { "调整字号跳回了最新输出" }
+            terminal.overflow()
+            val overflowDeadline = SystemClock.uptimeMillis() + 15_000
+            while (JSONObject(decoded(eval(web!!, "JSON.stringify(window.JiuLiTerminal.viewport())"))).getInt("bottom") <
+                resized.getInt("bottom") + 2000) {
+                check(SystemClock.uptimeMillis() < overflowDeadline); Thread.sleep(100)
+            }
+            val overflowing = JSONObject(decoded(eval(web!!, "JSON.stringify(window.JiuLiTerminal.viewport())")))
+            check(terminal.resets == 1) { "淘汰原生缓存前缀时重置了终端" }
+            check(overflowing.getInt("top") == resized.getInt("top")) { "高输出把正在读取的终端视口拉回底部" }
             eval(web!!, "window.JiuLiTerminal.selectionMode(true);window.JiuLiTerminal.selectAll();window.JiuLiTerminal.copySelection();'ok'")
             check(terminal.copied.contains("终端历史 0") && terminal.copied.contains("终端历史 999")) { "选择复制没有包含完整缓冲区" }
         } finally { owner.runOnMainSync { web?.destroy(); host.finish() } }

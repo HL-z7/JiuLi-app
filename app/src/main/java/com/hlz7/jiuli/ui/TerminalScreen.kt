@@ -36,13 +36,14 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.hlz7.jiuli.runtime.TerminalRecord
 import com.hlz7.jiuli.runtime.RuntimeManager
+import com.hlz7.jiuli.runtime.TerminalOutputCursor
 
 @Composable
 fun TerminalScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val terminal = remember { InteractiveTerminal.get(context) }
-    val status = remember(terminal) { terminal.state.map { it.copy(transcript = "") }.distinctUntilChanged() }
-    val initial = remember(terminal) { terminal.state.value.copy(transcript = "") }
+    val status = remember(terminal) { terminal.state.map { it.copy(transcript = "", outputOffset = 0) }.distinctUntilChanged() }
+    val initial = remember(terminal) { terminal.state.value.copy(transcript = "", outputOffset = 0) }
     val state by status.collectAsStateWithLifecycle(initialValue = initial)
     val dark = LocalDarkTheme.current
     val defaultSize = LocalAppearance.current.terminalFontSize
@@ -71,7 +72,9 @@ fun TerminalScreen(modifier: Modifier = Modifier) {
             IconButton(onClick = { selecting = !selecting; web?.evaluateJavascript("window.JiuLiTerminal?.selectionMode($selecting)", null) }) {
                 Icon(Icons.Rounded.ContentCopy, if (selecting) "返回终端输入" else "选择终端文字")
             }
-            IconButton(onClick = terminal::clear) { Icon(Icons.Rounded.ClearAll, "清空终端显示") }
+            IconButton(onClick = {
+                selecting = false; web?.evaluateJavascript("window.JiuLiTerminal?.selectionMode(false)", null); terminal.clear()
+            }) { Icon(Icons.Rounded.ClearAll, "清空终端显示") }
             IconButton(onClick = { scope.launch {
                 try { records = withContext(Dispatchers.IO) { terminal.history.list() }; historyOpen = true }
                 catch (failure: Exception) { error = failure.message }
@@ -111,7 +114,8 @@ fun TerminalScreen(modifier: Modifier = Modifier) {
                     offlineWeb(it, "terminal", dark, TerminalBridge(terminal, dark, fontSize,
                         { text -> error = text }, { text -> notice = text }, { text ->
                             context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("终端选中内容", text.take(200_000)))
-                            notice = "已复制选中的终端内容"
+                            notice = if (text.length > 200_000) "已复制前 200000 个字符；选中内容过长，请分段复制"
+                                else "已复制选中的终端内容"
                         })).also { web = it; it.tag = fontSize }
                 }, update = {
                     if (it.tag != fontSize) { it.tag = fontSize; it.evaluateJavascript("window.JiuLiTerminal?.setFontSize($fontSize)", null) }
@@ -180,25 +184,23 @@ fun TerminalScreen(modifier: Modifier = Modifier) {
 private class TerminalBridge(private val terminal: InteractiveTerminal, private val dark: Boolean, private val fontSize: Int,
                              private val onError: (String) -> Unit, private val onNotice: (String) -> Unit,
                              private val onCopy: (String) -> Unit) : OfflineBridge {
-    private var last = ""
+    private val cursor = TerminalOutputCursor()
     private var directoryHint = false
     @JavascriptInterface override fun initial(): String = JSONObject().put("dark", dark).put("fontSize", fontSize).toString()
     @JavascriptInterface override fun failure(message: String) {
         Handler(Looper.getMainLooper()).post { onError("终端视图加载失败：${message.take(200)}") }
     }
     @JavascriptInterface fun output(): String {
-        val text = terminal.state.value.transcript
-        if (text === last) return """{"reset":false,"data":""}"""
-        val reset = !text.startsWith(last)
-        val data = if (reset) text else text.substring(last.length)
+        val state = terminal.state.value
+        val text = state.transcript
+        val delta = cursor.read(state)
         if (!directoryHint && text.contains("already exists") && text.contains("not an empty")) {
             directoryHint = true
             Handler(Looper.getMainLooper()).post {
                 onNotice("目标插件目录已存在。已有 Git 仓库请更新；共享副本缺少 .git 时，可到「插件安装与更新」勾选保留旧目录后重新安装。")
             }
         }
-        last = text
-        return JSONObject().put("reset", reset).put("data", data).toString()
+        return JSONObject().put("reset", delta.reset).put("data", delta.data).toString()
     }
     @JavascriptInterface fun input(text: String) {
         try { terminal.write(text) } catch (failure: Exception) {

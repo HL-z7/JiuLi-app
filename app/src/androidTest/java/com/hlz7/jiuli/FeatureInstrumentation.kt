@@ -9,6 +9,7 @@ import com.hlz7.jiuli.runtime.*
 import com.hlz7.jiuli.ui.offlineWeb
 import com.hlz7.jiuli.ui.OfflineBridge
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.cancelAndJoin
@@ -39,6 +40,7 @@ class FeatureChecks(private val owner: Instrumentation) {
             "框架启动后关闭输出管道不闪退" to ::frameworkStop,
             "真实触摸回滚、复制、代码双指缩放与中文替换" to { InteractionChecks(owner).run() },
             "忙碌残留恢复、真实锁等待取消与连续新建终端" to ::terminalRecovery,
+            "取消阻塞 Git TLS 操作后及时释放运行锁" to ::cancelGit,
         )
         checks.forEach { (name, test) ->
             try { test(); results += "PASS $name" }
@@ -366,6 +368,33 @@ class FeatureChecks(private val owner: Instrumentation) {
             delay(600)
             task.cancelAndJoin()
             check(!manager.state.value.busy) { "取消后文件操作锁未释放" }
+        }
+    }
+    private fun cancelGit(): Unit = runBlocking {
+        val runtime = RuntimeManager.get(testContext)
+        val local = LocalManagement(testContext)
+        val name = "git-cancel-fixture-${System.nanoTime()}"
+        val directory = RuntimeFiles(testContext).resolve(listOf("plugins", name)).apply { mkdirs() }
+        java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { server ->
+            var socket: java.net.Socket? = null
+            var job: kotlinx.coroutines.Job? = null
+            val accepted = async(kotlinx.coroutines.Dispatchers.IO) { server.accept() }
+            try {
+                val path = "/root/jiuli/plugins/$name"
+                val prepare = runtime.openShell("set -e; git -C $path init; git -C $path remote add origin https://127.0.0.1:${server.localPort}/fixture.git")
+                val output = prepare.inputStream.bufferedReader().readText()
+                check(prepare.waitFor() == 0) { output }
+                val operation = launch(kotlinx.coroutines.Dispatchers.IO) { local.gitDetails(name, fetch = true) }
+                job = operation
+                withTimeout(8000) { socket = accepted.await() }
+                // The peer intentionally never completes TLS; only cancelling the operation should unblock Git.
+                withTimeout(8000) { operation.cancelAndJoin() }
+                check(!runtime.state.value.busy) { "Git 取消后运行锁仍然忙碌" }
+            } finally {
+                socket?.close(); server.close()
+                job?.cancelAndJoin(); accepted.cancelAndJoin()
+                directory.deleteRecursively()
+            }
         }
     }
     private fun background() {

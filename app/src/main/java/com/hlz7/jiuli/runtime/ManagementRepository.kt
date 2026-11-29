@@ -7,6 +7,11 @@ import com.hlz7.jiuli.protocol.ProtocolKind
 import com.hlz7.jiuli.protocol.ProtocolSecurity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.job
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -517,17 +522,30 @@ class LocalManagement(context: Context) {
 
     private suspend fun shell(script: String, seconds: Long, input: String? = null, redact: ((String) -> String)? = null): String = withContext(Dispatchers.IO) {
         val process = runtime.openShell("export GIT_TERMINAL_PROMPT=0; $script")
+        val owner = currentCoroutineContext().job
+        // Closing a workbench must also cancel a Git TLS/read operation blocked
+        // in native IO, otherwise it holds the runtime lock until its long timeout.
+        val cancellation = launch {
+            try { awaitCancellation() } finally { if (process.isAlive) process.destroy() }
+        }
         val timer = java.util.Timer(true)
         timer.schedule(object : java.util.TimerTask() { override fun run() { process.destroy() } }, seconds * 1000)
         try {
             process.outputStream.use { stream -> if (input != null) { stream.write(input.toByteArray()); stream.flush() } }
             val text = StringBuilder()
             process.inputStream.bufferedReader().useLines { lines -> lines.forEach { line ->
+                owner.ensureActive()
                 if (text.length < 128 * 1024) text.appendLine(LogRedactor.clean(redact?.invoke(line) ?: line))
             } }
+            owner.ensureActive()
             check(process.waitFor() == 0) { text.toString().takeLast(4000).ifBlank { "命令失败或超时" } }
             text.toString().takeLast(8000)
-        } finally { timer.cancel(); if (process.isAlive) process.destroy() }
+        } catch (failure: java.io.IOException) {
+            // Android reports closing a blocked process pipe as IOException.
+            // Preserve coroutine cancellation instead of surfacing a spurious IO error.
+            owner.ensureActive()
+            throw failure
+        } finally { cancellation.cancel(); timer.cancel(); if (process.isAlive) process.destroy() }
     }
 
     companion object {

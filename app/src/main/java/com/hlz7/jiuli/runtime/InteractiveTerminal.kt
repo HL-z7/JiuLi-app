@@ -10,7 +10,8 @@ import java.io.DataOutputStream
 
 data class TerminalState(val running: Boolean = false, val transcript: String = "", val error: String? = null,
     val exitCode: Int? = null, val sessionId: String = "", val startedAt: Long = 0, val notice: String? = null,
-    val closing: Boolean = false, val opening: Boolean = false)
+    val closing: Boolean = false, val opening: Boolean = false,
+    val outputOffset: Long = 0, val clearGeneration: Long = 0)
 
 /** A real persistent PTY. Input bytes are delivered to the active shell/program, not run as one-off jobs. */
 class InteractiveTerminal private constructor(context: Context) {
@@ -83,7 +84,11 @@ class InteractiveTerminal private constructor(context: Context) {
                     while (true) {
                         val n = reader.read(chars)
                         if (n < 0) break
-                        mutable.update { it.copy(transcript = (it.transcript + String(chars, 0, n)).takeLast(200_000)) }
+                        mutable.update {
+                            val combined = it.transcript + String(chars, 0, n)
+                            val removed = (combined.length - 200_000).coerceAtLeast(0)
+                            it.copy(transcript = combined.takeLast(200_000), outputOffset = it.outputOffset + removed)
+                        }
                     }
                 }
                 val code = owned.waitFor()
@@ -118,7 +123,9 @@ class InteractiveTerminal private constructor(context: Context) {
         dimensions = columns to rows
         input?.trySend(Frame(1, byteArrayOf((columns shr 8).toByte(), columns.toByte(), (rows shr 8).toByte(), rows.toByte())))
     }
-    fun clear() { mutable.update { it.copy(transcript = "") } }
+    fun clear() { mutable.update {
+        it.copy(transcript = "", outputOffset = it.outputOffset + it.transcript.length, clearGeneration = it.clearGeneration + 1)
+    } }
     fun stop() { stopRequested = true; process?.destroy(); if (process == null) sessionJob?.cancel() }
     private fun saveHistory(ended: Long) {
         val current = mutable.value
