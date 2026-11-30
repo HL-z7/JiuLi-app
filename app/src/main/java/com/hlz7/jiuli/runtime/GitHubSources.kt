@@ -26,11 +26,12 @@ data class ProtocolSource(
 )
 
 class SourcePreferences(context: Context, private val name: String = "download-sources",
-                        private val defaultRepository: String = "hl-oo/NapCatQQ-backup") {
+                        private val defaultRepository: String = "hl-oo/NapCatQQ-backup",
+                        private val defaultProxy: String = "") {
     private val prefs = context.applicationContext.getSharedPreferences(name, Context.MODE_PRIVATE)
     fun load(): ProtocolSource = ProtocolSource(
         prefs.getString("repository", defaultRepository).orEmpty(),
-        prefs.getString("proxy", "").orEmpty(),
+        prefs.getString("proxy", defaultProxy).orEmpty(),
         prefs.getString("launchCommand", "xvfb-run -a /opt/QQ/qq --no-sandbox --disable-gpu").orEmpty(),
         ProtocolSecurity.decrypt(prefs.getString("githubKey", "").orEmpty()),
         prefs.getString("qqPackageUrl", "").orEmpty(),
@@ -67,13 +68,13 @@ class GitHubSources(context: Context) {
     @Volatile private var cancelled = false
     fun cancel() { cancelled = true; activeCall?.cancel() }
 
-    suspend fun releases(source: ProtocolSource, repo: String = source.repository): List<SourceRelease> = withContext(Dispatchers.IO) {
+    suspend fun releases(source: ProtocolSource, repo: String = source.repository, includePrereleases: Boolean = true): List<SourceRelease> = withContext(Dispatchers.IO) {
         val repository = repository(repo)
         val metadata = json("https://api.github.com/repos/$repository", source.token)
         val data = jsonArray("https://api.github.com/repos/$repository/releases?per_page=30", source.token)
         (0 until data.length()).mapNotNull { index ->
             val row = data.getJSONObject(index)
-            if (row.optBoolean("draft")) return@mapNotNull null
+            if (row.optBoolean("draft") || !includePrereleases && row.optBoolean("prerelease")) return@mapNotNull null
             val assets = row.optJSONArray("assets") ?: JSONArray()
             SourceRelease(row.getString("tag_name"), row.optString("name"), row.optString("body"),
                 metadata.optBoolean("private"), (0 until assets.length()).map { n ->

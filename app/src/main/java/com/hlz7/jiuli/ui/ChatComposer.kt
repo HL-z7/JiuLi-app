@@ -26,9 +26,10 @@ internal fun ChatComposer(draft: String, change: (String) -> Unit, online: Boole
     search: () -> Unit, files: () -> Unit, expand: () -> Unit, expandRaw: () -> Unit, more: () -> Unit) {
     var panel by rememberSaveable { mutableStateOf("") }
     Column(Modifier.fillMaxWidth()) {
-        AnimatedVisibility(panel == "album") { ChatAlbumPanel(online, image, attachImages) { panel = "" } }
+        AnimatedVisibility(panel == "album", enter = expandingPanelEnter(), exit = expandingPanelExit()) { ChatAlbumPanel(online, image, attachImages) { panel = "" } }
         Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Surface(Modifier.weight(1f), shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+            Surface(Modifier.weight(1f), shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = surfaceOutline(.65f)) {
                 Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.Bottom) {
                     BasicTextField(draft, change, Modifier.weight(1f).heightIn(min = 24.dp, max = 130.dp), maxLines = 6,
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
@@ -51,8 +52,10 @@ internal fun ChatComposer(draft: String, change: (String) -> Unit, online: Boole
             ComposerAction("更多", "会话更多功能", if (panel == "more") Icons.Rounded.Cancel else Icons.Rounded.AddCircleOutline,
                 { panel = if (panel == "more") "" else "more" })
         }
-        AnimatedVisibility(panel == "more") {
-            Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        AnimatedVisibility(panel == "more", enter = expandingPanelEnter(), exit = expandingPanelExit()) {
+            Surface(Modifier.fillMaxWidth().padding(8.dp), shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow, border = surfaceOutline()) {
+            Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val actions = listOf(
                     Triple("发送 raw", Icons.Rounded.DataObject, expandRaw),
                     Triple("本地音频", Icons.Rounded.AudioFile, audio),
@@ -69,14 +72,20 @@ internal fun ChatComposer(draft: String, change: (String) -> Unit, online: Boole
                     }
                 }
             }
+            }
         }
     }
 }
 
 @Composable
 private fun ComposerAction(label: String, description: String, icon: ImageVector, click: () -> Unit, enabled: Boolean = true) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.widthIn(min = 44.dp).padding(bottom = 6.dp)) {
-        IconButton(click, Modifier.size(37.dp), enabled = enabled) { Icon(icon, description, Modifier.size(23.dp)) }
-        Text(label, style = MaterialTheme.typography.labelSmall, color = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.outline)
+    Surface(onClick = click, enabled = enabled, shape = RoundedCornerShape(13.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow, border = surfaceOutline(.30f)) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.widthIn(min = 44.dp).heightIn(min = 48.dp).padding(horizontal = 4.dp, vertical = 5.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)) {
+            Icon(icon, description, Modifier.size(18.dp))
+            Text(label, style = MaterialTheme.typography.labelSmall, color = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.outline)
+        }
     }
 }

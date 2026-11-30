@@ -47,7 +47,9 @@ fun TerminalScreen(modifier: Modifier = Modifier) {
     val state by status.collectAsStateWithLifecycle(initialValue = initial)
     val dark = LocalDarkTheme.current
     val defaultSize = LocalAppearance.current.terminalFontSize
-    var fontSize by rememberSaveable { mutableIntStateOf(defaultSize) }
+    val console = remember(context) { ConsolePreferences.get(context) }
+    val consoleStyle by console.style.collectAsStateWithLifecycle()
+    val fontSize = consoleStyle.terminalSize ?: defaultSize
     var input by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var historyOpen by remember { mutableStateOf(false) }
@@ -95,10 +97,10 @@ fun TerminalScreen(modifier: Modifier = Modifier) {
         (notice ?: state.notice)?.let { Text(it, Modifier.padding(horizontal = 14.dp), style = MaterialTheme.typography.labelSmall) }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { fontSize = (fontSize - 1).coerceAtLeast(8) }) { Text("A−") }
+            TextButton(onClick = { console.terminalSize(fontSize - 1) }) { Text("A−") }
             Text("$fontSize sp", style = MaterialTheme.typography.labelSmall)
-            TextButton(onClick = { fontSize = (fontSize + 1).coerceAtMost(28) }) { Text("A+") }
-            TextButton(onClick = { fontSize = defaultSize }) { Text("重置") }
+            TextButton(onClick = { console.terminalSize(fontSize + 1) }) { Text("A+") }
+            TextButton(onClick = { console.terminalSize(14) }) { Text("重置") }
             TextButton(onClick = { scope.launch { RuntimeManager.get(context).syncWorkspace() } }, enabled = !state.running && !state.closing) { Text("同步共享目录") }
             TextButton(onClick = { selecting = !selecting; web?.evaluateJavascript("window.JiuLiTerminal?.selectionMode($selecting)", null) }) { Text(if (selecting) "返回终端" else "选择复制") }
             if (selecting) {
@@ -108,7 +110,8 @@ fun TerminalScreen(modifier: Modifier = Modifier) {
             TextButton(onClick = { web?.evaluateJavascript("window.JiuLiTerminal?.bottom()", null) }) { Text("回到底部") }
             TextButton(onClick = { pluginManager = true }) { Text("插件安装与更新") }
         }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        Surface(Modifier.weight(1f).fillMaxWidth(), shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surface, border = surfaceOutline()) {
             key(dark) {
                 AndroidView(factory = {
                     offlineWeb(it, "terminal", dark, TerminalBridge(terminal, dark, fontSize,
@@ -145,7 +148,7 @@ fun TerminalScreen(modifier: Modifier = Modifier) {
         }
     }
     if (historyOpen) Dialog({ historyOpen = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize()) {
+        Surface(Modifier.fillMaxSize().then(entranceMotion("terminal-history", panel = true))) {
             Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(16.dp)) {
                 WorkspaceHeader("终端会话记录", "最多保留 20 次 · 本机加密存储") {
                     IconButton(onClick = { historyOpen = false }) { Icon(Icons.Rounded.Close, "关闭历史会话") }
@@ -169,7 +172,7 @@ fun TerminalScreen(modifier: Modifier = Modifier) {
     }
     record?.let { entry ->
         Dialog({ record = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            Surface(Modifier.fillMaxSize()) {
+            Surface(Modifier.fillMaxSize().then(entranceMotion("terminal-transcript", panel = true))) {
                 Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(16.dp)) {
                     WorkspaceHeader("历史终端输出") { IconButton(onClick = { record = null }) { Icon(Icons.Rounded.Close, "关闭输出") } }
                     LazyColumn { item { SelectionContainer { Text(entry.transcript, fontFamily = FontFamily.Monospace, fontSize = fontSize.sp) } } }

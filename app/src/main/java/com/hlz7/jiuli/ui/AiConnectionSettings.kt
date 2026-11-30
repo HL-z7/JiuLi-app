@@ -39,7 +39,7 @@ internal fun AiSettingsDialog(initial: AiSettings, agent: AiAgent, dismiss: () -
     val archive = agentState.archive
     Dialog(dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         DialogSystemBars()
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Surface(Modifier.fillMaxSize().then(entranceMotion("assistant-settings", panel = true)), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.safeDrawingPadding().imePadding()) {
                 WorkspaceHeader("助手设置", "模型渠道、工具权限与回复体验") { IconButton(dismiss) { Icon(Icons.Rounded.Close, "关闭 AI 设置") } }
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

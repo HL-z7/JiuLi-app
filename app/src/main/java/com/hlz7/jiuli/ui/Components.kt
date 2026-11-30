@@ -5,6 +5,9 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
@@ -55,9 +58,13 @@ fun isCompactHeight(): Boolean {
 }
 
 @Composable
+internal fun surfaceOutline(strength: Float = .64f) = BorderStroke(1.dp,
+    MaterialTheme.colorScheme.outline.copy(alpha = if (LocalBackdropEnabled.current) strength else strength * .62f))
+
+@Composable
 fun Panel(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     if (LocalGlassEnabled.current) {
-        GlassCard(modifier.fillMaxWidth(), content = content)
+        GlassCard(modifier.fillMaxWidth().border(surfaceOutline(.44f), CardShape), content = content)
         return
     }
     Surface(modifier.fillMaxWidth(), shape = CardShape, color = MaterialTheme.colorScheme.surface,
@@ -134,9 +141,9 @@ fun ActionButton(text: String, icon: ImageVector, onClick: () -> Unit, modifier:
 
 @Composable
 fun LinkRow(icon: ImageVector, title: String, description: String, onClick: () -> Unit, modifier: Modifier = Modifier,
-            badge: String? = null) {
+            badge: String? = null, unread: Boolean = false) {
     if (LocalGlassEnabled.current) {
-        GlassContainer(modifier.fillMaxWidth(), onClick) {
+        GlassContainer(modifier.fillMaxWidth().border(surfaceOutline(.55f), CardShape), onClick) {
             Row(Modifier.fillMaxWidth().padding(17.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 IconTile(icon)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -144,6 +151,7 @@ fun LinkRow(icon: ImageVector, title: String, description: String, onClick: () -
                     Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
                 }
                 badge?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) }
+                if (unread) UpdateDot()
                 Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
@@ -159,9 +167,16 @@ fun LinkRow(icon: ImageVector, title: String, description: String, onClick: () -
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             badge?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) }
+            if (unread) UpdateDot()
             Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
         }
     }
+}
+
+@Composable
+internal fun UpdateDot() {
+    Box(Modifier.size(8.dp).background(MaterialTheme.colorScheme.error, CircleShape)
+        .semantics { contentDescription = "有新版本" })
 }
 
 @Composable

@@ -16,7 +16,7 @@ internal fun ChatSettingsDialog(dismiss: () -> Unit) {
     val revision by options.revision.collectAsStateWithLifecycle()
     AlertDialog(onDismissRequest = dismiss, title = { Text("聊天设置") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("repeat" to "显示 +1 复读按钮", "time" to "显示消息时间", "roles" to "显示群身份与头衔", "swipe" to "右滑引用回复").forEach { (key, label) ->
+            listOf("repeat" to "显示 +1 复读按钮", "time" to "显示消息时间", "roles" to "显示群身份与头衔", "swipe" to "左右滑动引用").forEach { (key, label) ->
                 Row { Text(label, Modifier.weight(1f)); Switch(remember(revision) { options.option(key) }, { options.setOption(key, it) }) }
             }
             Text("设置保存在本机并立即生效。会话备注、置顶、免打扰可在会话与群详情设置。", style = MaterialTheme.typography.bodySmall)

@@ -173,7 +173,7 @@ fun HomeScreen(state: RuntimeState, protocols: ProtocolUiState, onStart: () -> U
 
 @Composable
 private fun DashboardMetric(title: String, value: String, description: String, modifier: Modifier) {
-    Surface(modifier, color = MaterialTheme.colorScheme.surface.copy(alpha = .65f), shape = CardShape) {
+    Surface(modifier, color = MaterialTheme.colorScheme.surface.copy(alpha = .85f), shape = CardShape, border = surfaceOutline()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(value, style = MaterialTheme.typography.headlineSmall)
@@ -190,7 +190,7 @@ private fun DashboardLine(title: String, value: String) {
 }
 @Composable
 private fun DashboardShortcut(title: String, icon: androidx.compose.ui.graphics.vector.ImageVector, click: () -> Unit, modifier: Modifier) {
-    Surface(onClick = click, modifier = modifier, shape = CardShape, color = MaterialTheme.colorScheme.surface.copy(alpha = .65f)) {
+    Surface(onClick = click, modifier = modifier, shape = CardShape, color = MaterialTheme.colorScheme.surface.copy(alpha = .85f), border = surfaceOutline()) {
         Column(Modifier.padding(vertical = 16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
             Text(title, style = MaterialTheme.typography.labelMedium)

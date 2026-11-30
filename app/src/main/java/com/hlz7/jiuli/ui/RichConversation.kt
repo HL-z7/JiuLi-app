@@ -196,7 +196,8 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
         }
     }
     Column(modifier) {
-        Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f), shadowElevation = 1.dp) {
+        Surface(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = .96f), border = surfaceOutline(), shadowElevation = 1.dp) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回会话列表") }
@@ -262,16 +263,24 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
             Text(if (newBelow > 0) "$newBelow 条新消息" else "回到最新")
         }
         }
-        Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f), shadowElevation = 0.dp) {
-            Column(Modifier.windowInsetsPadding(WindowInsets.navigationBars).imePadding()) {
+        Surface(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp).navigationBarsPadding().imePadding(),
+            shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = .96f), border = surfaceOutline()) {
+            Column(Modifier.padding(bottom = 5.dp)) {
                 if (selected.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = { selected = emptyList() }) { Text("取消") }
                     Text("已选 ${selected.size} 条", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                     Button(onClick = { targetPicker = true }, enabled = online && !state.sending) { Text("合并转发") }
                 } else {
-                    if (replyId.isNotBlank()) Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.animation.AnimatedVisibility(replyId.isNotBlank(), enter = expandingPanelEnter(), exit = expandingPanelExit()) {
+                    Surface(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), shape = RoundedCornerShape(13.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh, border = surfaceOutline(.72f)) {
+                    Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Reply, "正在引用", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(8.dp))
                         Text(replyLabel, Modifier.weight(1f), maxLines = 2, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         IconButton(onClick = { replyId = ""; replyLabel = "" }) { Icon(Icons.Rounded.Close, "取消引用", Modifier.size(16.dp)) }
+                    }
+                    }
                     }
                     if (attachments.isNotEmpty() || extras.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -363,7 +372,7 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
         }
     }
     if (expandedComposer) Dialog(onDismissRequest = { expandedComposer = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Surface(Modifier.fillMaxSize().then(entranceMotion("chat-editor", panel = true)), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.safeDrawingPadding().imePadding()) {
                 WorkspaceHeader("编辑消息", session?.title) {
                     IconButton(onClick = { expandedComposer = false }) { Icon(Icons.Rounded.CloseFullscreen, "收起消息编辑器") }
