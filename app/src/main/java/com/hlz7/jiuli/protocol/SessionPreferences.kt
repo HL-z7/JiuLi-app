@@ -23,6 +23,11 @@ class SessionPreferences private constructor(context: Context) {
         require(!profile.isNullOrBlank() && value.length <= 100)
         preferences.edit().putString("${key(profile, session)}.alias", value.trim()).apply()
     }
+    fun quiet(profile: String?, session: String) = preferences.getBoolean("${key(profile, session)}.quiet", false)
+    fun quiet(profile: String?, session: String, value: Boolean) {
+        require(!profile.isNullOrBlank())
+        preferences.edit().putBoolean("${key(profile, session)}.quiet", value).apply()
+    }
     companion object {
         @Volatile private var instance: SessionPreferences? = null
         fun get(context: Context): SessionPreferences = instance ?: synchronized(this) {

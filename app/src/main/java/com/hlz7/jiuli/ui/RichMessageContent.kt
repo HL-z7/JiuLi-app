@@ -39,6 +39,7 @@ import java.io.File
 @Composable
 internal fun RichMessageContent(message: MessageEnvelope, config: ProtocolConfig?, controller: ProtocolController,
                                 online: Boolean, depth: Int = 0, hideReply: Boolean = false) {
+    val contentContext = LocalContext.current
     val parts = remember(message.rawJson, message.text, hideReply) { MessageContent.parts(message).filter { !hideReply || it.type != "reply" } }
     var inspected by remember { mutableStateOf<String?>(null) }
     var forward by remember { mutableStateOf<MessagePart?>(null) }
@@ -70,9 +71,18 @@ internal fun RichMessageContent(message: MessageEnvelope, config: ProtocolConfig
             }
             "record", "voice", "video", "file" -> AttachmentTile(part, message, config, controller, online)
             "poke" -> Text("戳一戳 ${part.value("qq").ifBlank { part.value("id") }}", style = MaterialTheme.typography.bodySmall)
-            "json", "xml", "markdown", "ark", "button", "share", "contact", "location", "music" ->
+            "markdown" -> {
+                val text = part.value("content").ifBlank { part.value("text") }
+                if (text.isNotBlank()) MarkdownContent(text, { value ->
+                    contentContext.getSystemService(android.content.ClipboardManager::class.java)
+                        .setPrimaryClip(android.content.ClipData.newPlainText("消息代码", value))
+                }, LocalAppearance.current.chatFontSize)
+                else TextButton({ inspected = part.data.toString(2) }) { Text("查看富文本消息") }
+            }
+            "button", "keyboard" -> MessageButtons(part, message, config, controller, online) { inspected = part.data.toString(2) }
+            "json", "xml", "ark", "share", "contact", "location", "music" ->
                 MessageTile(Icons.Rounded.Article, when (part.type) {
-                    "json", "ark" -> "消息卡片"; "markdown" -> "富文本消息"; "button" -> "交互按钮"
+                    "json", "ark" -> "消息卡片"
                     "share" -> "链接分享"; "contact" -> "联系人名片"; "location" -> "位置"; "music" -> "音乐分享"; else -> "XML 卡片"
                 }, part.value("title").ifBlank { part.value("text").take(100).ifBlank { "点击查看内容与原始消息段" } }) {
                     inspected = part.data.toString(2)

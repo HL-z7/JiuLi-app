@@ -193,6 +193,14 @@ class RuntimeManager private constructor(context: Context) {
         try { block() } finally { mutable.update { it.copy(busy = false) } }
     }
 
+    internal fun openIndependentShell(script: String, directory: File): Process {
+        require(script.isNotBlank() && script.length <= 16_000)
+        require(directory.canonicalFile.toPath().startsWith(app.filesDir.canonicalFile.toPath()) && directory.isDirectory) { "命令目录不在应用工作区" }
+        verifyNative()
+        return ProcessBuilder("${app.applicationInfo.nativeLibraryDir}/libprocess-runner.so", "/system/bin/sh", "-c", script)
+            .directory(directory).redirectErrorStream(true).start()
+    }
+
     internal fun openShell(script: String, terminal: Boolean = false, terminalColumns: Int = 100, terminalRows: Int = 28): Process {
         check(marker.isFile) { "请先安装运行环境" }
         verifyNative()

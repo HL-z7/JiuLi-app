@@ -16,17 +16,20 @@ class MessageHistoryStoreInstrumentation : Instrumentation() {
     private var livePanel = false
     private var editorPreview = false
     private var advanced = false
+    private var console = false
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         features = arguments?.getString("features") == "true"
         livePanel = arguments?.getString("livePanel") == "true"
         editorPreview = arguments?.getString("editorPreview") == "true"
         advanced = arguments?.getString("advanced") == "true"
+        console = arguments?.getString("console") == "true"
         Log.i("JiuLiHistoryTest", "instrumentation created")
         start()
     }
 
     override fun onStart() {
+        if (console) { com.hlz7.jiuli.ConsoleIntegrationChecks(this).run(); return }
         if (advanced) { com.hlz7.jiuli.AdvancedChecks(this).run(); return }
         if (editorPreview) { com.hlz7.jiuli.EditorPreviewChecks(this).run(); return }
         if (livePanel) { com.hlz7.jiuli.LivePanelChecks(this).run(); return }

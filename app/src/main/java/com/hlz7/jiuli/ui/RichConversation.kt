@@ -69,6 +69,9 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
     var faces by remember { mutableStateOf(false) }
     var expandedComposer by rememberSaveable { mutableStateOf(false) }
     var rawComposer by remember { mutableStateOf(false) }
+    var groupDetails by remember { mutableStateOf(false) }
+    var createForward by remember { mutableStateOf(false) }
+    var fileUpload by remember { mutableStateOf<Pair<String, String>?>(null) }
     var voice by remember { mutableStateOf(false) }
     var audioKey by rememberSaveable { mutableStateOf<String?>(null) }
     var cameraFile by remember { mutableStateOf<java.io.File?>(null) }
@@ -95,7 +98,7 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
             lastCount = messages.size
         }
     }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+    fun queueImages(uris: List<android.net.Uri>) {
         if (uris.isNotEmpty()) scope.launch {
             try {
                 check(selectingImageFor == (controller.state.value.historyProfileKey to controller.state.value.selected?.id)) { "会话已切换，请重新选择图片" }
@@ -107,6 +110,32 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { error = failure.message ?: "图片读取失败" }
+        }
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris -> queueImages(uris) }
+    val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val expected = selectingImageFor
+        if (uri != null) scope.launch {
+            try {
+                val key = media.importAudio(uri)
+                check(expected == (controller.state.value.historyProfileKey to controller.state.value.selected?.id)) { "会话已切换，请重新选择音频" }
+                audioKey = key
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { error = failure.message }
+        }
+    }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val expected = selectingImageFor
+        if (uri != null) scope.launch {
+            try {
+                val name = context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                    if (it.moveToFirst()) it.getString(0) else null
+                } ?: "附件.bin"
+                val key = media.importFile(uri)
+                check(expected == (controller.state.value.historyProfileKey to controller.state.value.selected?.id)) { "会话已切换，请重新选择文件" }
+                fileUpload = key to name
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { error = failure.message }
         }
     }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
@@ -157,7 +186,7 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回会话列表") }
                 if (session != null) QqAvatar(session.id.substringAfter(':'), session.title, config,
                     group = session.isGroup, provided = session.avatar, online = online, modifier = Modifier.size(34.dp),
-                    click = { if (session.isGroup) members = true else profileTarget = session.id.substringAfter(':') to session.title })
+                    click = { if (session.isGroup) groupDetails = true else profileTarget = session.id.substringAfter(':') to session.title })
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(session?.title ?: "正在打开会话…", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(if (online) "${if (session?.isGroup == true) "群聊" else "私聊"} · ${state.status}" else "离线缓存 · 只读",
@@ -166,6 +195,7 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
                 Box {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "会话功能") }
                     DropdownMenu(menu, { menu = false }) {
+                        if (session?.isGroup == true) DropdownMenuItem(text = { Text("群详情 · 成员与设置") }, onClick = { menu = false; groupDetails = true })
                         DropdownMenuItem(text = { Text("搜索聊天记录") }, onClick = { menu = false; tools = 0 })
                         DropdownMenuItem(text = { Text("图片、语音与文件") }, onClick = { menu = false; tools = 1 })
                         DropdownMenuItem(text = { Text("资料、备注与群管理") }, onClick = { menu = false; tools = 2 })
@@ -245,16 +275,10 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
                         }
                     }
                     audioKey?.let { InputChip(true, { audioKey = null }, label = { Text("语音附件 · 点此移除") }, leadingIcon = { Icon(Icons.Rounded.Mic, null, Modifier.size(16.dp)) }, modifier = Modifier.padding(horizontal = 12.dp)) }
-                    ChatComposer(draft, { draft = it }, rawDraft, { rawDraft = it }, online, state.sending,
+                    ChatComposer(draft, { draft = it }, online, state.sending,
                         attachments.isNotEmpty() || extras.isNotEmpty() || audioKey != null, session?.isGroup == true,
-                        send = { send() }, sendRaw = { scope.launch {
-                            try {
-                                val content = JSONArray(rawDraft)
-                                require(rawDraft.length <= 100_000 && content.length() in 1..64)
-                                if (controller.sendSegments(content, session, state.historyProfileKey)) notice = "消息段已发送"
-                            } catch (cancelled: CancellationException) { throw cancelled }
-                            catch (failure: Exception) { error = failure.message }
-                        } }, image = { selectingImageFor = state.historyProfileKey to openId; picker.launch("image/*") },
+                        send = { send() }, image = { selectingImageFor = state.historyProfileKey to openId; picker.launch("image/*") },
+                        attachImages = { uris -> selectingImageFor = state.historyProfileKey to openId; queueImages(uris) },
                         mention = { members = true }, faces = { faces = true }, stickers = { stickers = true },
                         camera = {
                             try {
@@ -264,11 +288,37 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
                                 cameraFile = file
                                 camera.launch(androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", file))
                             } catch (failure: Exception) { error = failure.message }
-                        }, voice = { voice = true }, search = { tools = 0 }, files = { tools = 3 }, expand = { expandedComposer = true },
+                        }, voice = { voice = true },
+                        audio = { selectingImageFor = state.historyProfileKey to openId; audioPicker.launch(arrayOf("audio/*", "application/octet-stream")) },
+                        attachment = { selectingImageFor = state.historyProfileKey to openId; filePicker.launch(arrayOf("*/*")) },
+                        clear = { attachments = emptyList(); extras = emptyList(); audioKey = null; draft = ""; replyId = ""; replyLabel = "" },
+                        forward = { createForward = true }, search = { tools = 0 }, files = { tools = 3 }, expand = { expandedComposer = true },
                         expandRaw = { rawComposer = true }, more = { attachMenu = true })
                 }
             }
         }
+    }
+    if (groupDetails && session != null) GroupDetailsSheet(session, config, state.historyProfileKey, controller, online, onClear,
+        { tools = 2; groupDetails = false }, { tools = 3; groupDetails = false },
+        { id, name -> profileTarget = id to name; groupDetails = false }) { groupDetails = false }
+    if (createForward) ForwardDraftDialog(config?.selfId.orEmpty(), { createForward = false }) { nodes ->
+        rawDraft = nodes.toString(2); rawComposer = true; createForward = false
+    }
+    fileUpload?.let { (key, name) ->
+        val profile = state.historyProfileKey
+        AlertDialog(onDismissRequest = { fileUpload = null }, title = { Text("发送文件附件") },
+            text = { Text("$name\n${formatBytes(media.local(key).length())}\n使用协议端文件上传扩展。部分纯 OneBot 服务和 icqq-web 版本不支持，失败会保留明确错误。") },
+            confirmButton = { TextButton({
+                fileUpload = null
+                scope.launch {
+                    try {
+                        val body = media.fileUpload(key, name)
+                        controller.action("uploadFile", session, body, profile).onSuccess { notice = "文件上传成功" }.onFailure { error = it.message }
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (failure: Exception) { error = failure.message }
+                }
+            }, enabled = online && !state.sending) { Text("发送文件") } },
+            dismissButton = { TextButton({ fileUpload = null }) { Text("取消") } })
     }
     if (attachMenu) ModalBottomSheet(onDismissRequest = { attachMenu = false }) {
         Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -63,6 +64,9 @@ fun AiScreen(protocols: ProtocolController, onNavigate: (String) -> Unit) {
     var permissions by remember { mutableStateOf(false) }
     var allowFull by remember { mutableStateOf(false) }
     var showJobs by remember { mutableStateOf(false) }
+    var providers by remember { mutableStateOf(false) }
+    var quickModel by remember { mutableStateOf(false) }
+    var usage by remember { mutableStateOf(false) }
     var rename by remember { mutableStateOf<AiSession?>(null) }
     var deleting by remember { mutableStateOf<AiSession?>(null) }
     var editWorkspace by remember { mutableStateOf<AiWorkspace?>(null) }
@@ -124,8 +128,14 @@ fun AiScreen(protocols: ProtocolController, onNavigate: (String) -> Unit) {
             IconButton(onClick = { drawer = true }) { Icon(Icons.Rounded.Forum, "AI 会话记录") }
             IconButton(onClick = { workspaces = true }, enabled = !state.busy) { Icon(Icons.Rounded.CreateNewFolder, "AI 工作区") }
             IconButton(onClick = { settings = true }, enabled = !state.busy) { Icon(Icons.Rounded.Tune, "AI 接口设置") }
+            IconButton(onClick = { usage = true }) { Icon(Icons.Rounded.QueryStats, "上下文与用量") }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .4f))
+        val statistics = remember(shownMessages) { AiUsage.summarize(JSONArray(shownMessages)) }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            AssistChip(onClick = { providers = true }, label = { Text(archive.providers.firstOrNull { it.id == archive.activeProvider }?.label ?: "供应商") })
+            AssistChip(onClick = { quickModel = true }, label = { Text("${archive.settings.model.ifBlank { "选模型" }} · ${archive.settings.reasoning.label}") })
+        }
         if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         (uiError ?: state.error)?.let {
             ErrorNotice(it, Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
@@ -207,6 +217,14 @@ fun AiScreen(protocols: ProtocolController, onNavigate: (String) -> Unit) {
                 follow = true; scope.launch { list.animateScrollToItem((list.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)) }
             }, modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp)) { Icon(Icons.Rounded.KeyboardArrowDown, "查看最新 AI 内容") }
         }
+        if (rows.isNotEmpty()) Row(Modifier.fillMaxWidth().clickable { usage = true }.padding(horizontal = 16.dp, vertical = 5.dp)) {
+            val total = if (statistics.requests > 0) "${statistics.input + statistics.output} tok" else "${statistics.characters} 字"
+            val cache = statistics.cacheRate?.let { "%.0f%%".format(it) } ?: "—"
+            val speed = statistics.tokensPerSecond?.let { "%.0f tok/s".format(it) } ?: "—"
+            Text("${statistics.turns}轮 · ${statistics.tools}工具 · $total · 缓存 $cache · $speed",
+                Modifier.weight(1f).horizontalScroll(rememberScrollState()), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(Icons.Rounded.QueryStats, "查看上下文与用量", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary)
+        }
         AiComposer(draft, { draft = it }, workspace.name, workspace.permission ?: archive.settings.permission,
             state.busy, !state.loading, send = {
                 try {
@@ -219,7 +237,11 @@ fun AiScreen(protocols: ProtocolController, onNavigate: (String) -> Unit) {
             attach = { logPicker.launch(arrayOf("text/*", "application/json", "application/octet-stream")) },
             knowledge = { knowledge = true }, newSession = { agent.newSession(workspace.id) }, jobs = { showJobs = true })
     }
-    if (settings) AiSettingsDialog(archive.settings, agent, { settings = false })
+    if (settings) AiSettingsDialog(archive.settings, agent, { settings = false }, archive.providers.firstOrNull { it.id == archive.activeProvider })
+    if (providers) AiProviderLibrary(agent) { providers = false }
+    if (quickModel) AiQuickModel(agent) { quickModel = false }
+    if (usage) AiUsagePanel(JSONArray(shownMessages), archive.settings.contextCharacters,
+        state.contextPreview.takeIf { state.contextSession == current?.id }.orEmpty()) { usage = false }
     if (drawer) ModalBottomSheet(onDismissRequest = { drawer = false }) {
         WorkspaceHeader("会话", "按工作区保存 · 本机加密") {
             IconButton(onClick = { drawer = false; agent.newSession(workspace.id) }, enabled = !state.busy) { Icon(Icons.Rounded.Add, "新增 AI 会话") }

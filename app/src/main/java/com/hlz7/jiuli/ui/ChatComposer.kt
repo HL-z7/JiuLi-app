@@ -1,13 +1,12 @@
 package com.hlz7.jiuli.ui
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -15,76 +14,69 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.isShiftPressed
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun ChatComposer(draft: String, change: (String) -> Unit, raw: String, changeRaw: (String) -> Unit,
-    online: Boolean, sending: Boolean, hasAttachments: Boolean, group: Boolean, send: () -> Unit, sendRaw: () -> Unit,
-    image: () -> Unit, mention: () -> Unit, faces: () -> Unit, stickers: () -> Unit, camera: () -> Unit,
-    voice: () -> Unit, search: () -> Unit, files: () -> Unit, expand: () -> Unit, expandRaw: () -> Unit, more: () -> Unit) {
-    var rawMode by rememberSaveable { mutableStateOf(false) }
-    val foreground = MaterialTheme.colorScheme.onSurface
-    Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(Modifier.fillMaxWidth().height(32.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton({ rawMode = false }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
-                Text("消息", color = if (!rawMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
-            }
-            TextButton({ rawMode = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
-                Text("消息段", color = if (rawMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
-            }
-            Spacer(Modifier.weight(1f))
-            IconButton(if (rawMode) expandRaw else expand, Modifier.size(30.dp)) { Icon(Icons.Rounded.OpenInFull, "展开消息编辑器", Modifier.size(16.dp)) }
-            IconButton(more, Modifier.size(30.dp), enabled = online) { Icon(Icons.Rounded.MoreHoriz, "更多聊天工具", Modifier.size(20.dp)) }
-        }
-        Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-            Row(Modifier.fillMaxWidth().padding(5.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (!rawMode) {
-                    IconButton(image, Modifier.size(34.dp), enabled = online) { Icon(Icons.Rounded.Image, "选择图片", Modifier.size(21.dp)) }
-                    if (group) IconButton(mention, Modifier.size(32.dp), enabled = online) { Icon(Icons.Rounded.AlternateEmail, "提及群成员", Modifier.size(20.dp)) }
-                }
-                BasicTextField(if (rawMode) raw else draft, if (rawMode) changeRaw else change,
-                    Modifier.weight(1f).heightIn(min = if (rawMode) 70.dp else 36.dp, max = 164.dp).padding(vertical = 8.dp)
-                        .onPreviewKeyEvent { event ->
-                            if (event.type == KeyEventType.KeyDown && event.key == Key.Enter && !event.isShiftPressed && online && !sending) {
-                                if (rawMode) sendRaw() else send(); true
-                            } else false
-                        }, maxLines = if (rawMode) 8 else 6,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = foreground, fontFamily = if (rawMode) FontFamily.Monospace else null),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { if (online && !sending) { if (rawMode) sendRaw() else send() } }),
-                    decorationBox = { inner -> Box {
-                        if ((if (rawMode) raw else draft).isEmpty()) Text(if (rawMode) "输入标准消息段 JSON 数组" else "输入消息…",
-                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        inner()
-                    } })
-                FilledIconButton(if (rawMode) sendRaw else send, Modifier.size(34.dp),
-                    enabled = online && !sending && (if (rawMode) raw.isNotBlank() else draft.isNotBlank() || hasAttachments)) {
-                    if (sending) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                    else Icon(Icons.AutoMirrored.Rounded.Send, "发送消息", Modifier.size(18.dp))
+internal fun ChatComposer(draft: String, change: (String) -> Unit, online: Boolean, sending: Boolean, hasAttachments: Boolean,
+    group: Boolean, send: () -> Unit, image: () -> Unit, attachImages: (List<android.net.Uri>) -> Unit,
+    mention: () -> Unit, faces: () -> Unit, stickers: () -> Unit, camera: () -> Unit, voice: () -> Unit,
+    audio: () -> Unit, attachment: () -> Unit, clear: () -> Unit, forward: () -> Unit,
+    search: () -> Unit, files: () -> Unit, expand: () -> Unit, expandRaw: () -> Unit, more: () -> Unit) {
+    var panel by rememberSaveable { mutableStateOf("") }
+    Column(Modifier.fillMaxWidth()) {
+        AnimatedVisibility(panel == "album") { ChatAlbumPanel(online, image, attachImages) { panel = "" } }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Surface(Modifier.weight(1f), shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.Bottom) {
+                    BasicTextField(draft, change, Modifier.weight(1f).heightIn(min = 24.dp, max = 130.dp), maxLines = 6,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { if (online && !sending) send() }),
+                        decorationBox = { inner -> Box { if (draft.isEmpty()) Text("说点什么…", color = MaterialTheme.colorScheme.onSurfaceVariant); inner() } })
+                    IconButton(expand, Modifier.size(26.dp)) { Icon(Icons.Rounded.OpenInFull, "展开消息编辑器", Modifier.size(15.dp)) }
                 }
             }
+            FilledTonalButton(send, Modifier.height(48.dp), enabled = online && !sending && (draft.isNotBlank() || hasAttachments), contentPadding = PaddingValues(horizontal = 18.dp)) {
+                if (sending) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp) else Text("发送")
+            }
         }
-        Row(Modifier.fillMaxWidth().height(34.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            ComposerAction("QQ 表情", Icons.Rounded.EmojiEmotions, faces)
-            ComposerAction("本地表情库", Icons.Rounded.AddReaction, stickers)
-            ComposerAction("拍照发送", Icons.Rounded.PhotoCamera, camera, online)
-            ComposerAction("语音消息", Icons.Rounded.Mic, voice, online)
-            ComposerAction("搜索聊天记录", Icons.Rounded.Search, search)
-            if (group) ComposerAction("群文件", Icons.Rounded.FolderOpen, files, online)
-            ComposerAction("会话更多功能", Icons.Rounded.AddCircleOutline, more, online)
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            ComposerAction("语音", "语音消息", Icons.Rounded.Mic, voice, online)
+            ComposerAction("相册", "选择图片", Icons.Rounded.PhotoLibrary, { panel = if (panel == "album") "" else "album" }, online)
+            ComposerAction("拍摄", "拍照发送", Icons.Rounded.PhotoCamera, camera, online)
+            ComposerAction("文件", "选择文件附件", Icons.Rounded.AttachFile, attachment, online)
+            ComposerAction("表情", "QQ 表情", Icons.Rounded.EmojiEmotions, faces)
+            ComposerAction("更多", "会话更多功能", if (panel == "more") Icons.Rounded.Cancel else Icons.Rounded.AddCircleOutline,
+                { panel = if (panel == "more") "" else "more" })
+        }
+        AnimatedVisibility(panel == "more") {
+            Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val actions = listOf(
+                    Triple("发送 raw", Icons.Rounded.DataObject, expandRaw),
+                    Triple("本地音频", Icons.Rounded.AudioFile, audio),
+                    Triple("表情包", Icons.Rounded.AddReaction, stickers),
+                    Triple(if (group) "@群成员" else "聊天记录", if (group) Icons.Rounded.AlternateEmail else Icons.Rounded.Search, if (group) mention else search),
+                    Triple("清空待发", Icons.Rounded.DeleteSweep, clear),
+                    Triple("合并转发", Icons.Rounded.ForwardToInbox, forward),
+                    Triple(if (group) "群文件" else "记录搜索", Icons.Rounded.FolderOpen, if (group) files else search),
+                    Triple("其他操作", Icons.Rounded.Tune, more),
+                )
+                actions.chunked(4).forEach { row ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
+                        row.forEach { (label, icon, action) -> ComposerAction(label, label, icon, { panel = ""; action() }) }
+                    }
+                }
+            }
         }
     }
 }
+
 @Composable
-private fun ComposerAction(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, click: () -> Unit, enabled: Boolean = true) {
-    IconButton(click, Modifier.size(32.dp), enabled = enabled) { Icon(icon, label, Modifier.size(20.dp)) }
+private fun ComposerAction(label: String, description: String, icon: ImageVector, click: () -> Unit, enabled: Boolean = true) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.widthIn(min = 44.dp).padding(bottom = 6.dp)) {
+        IconButton(click, Modifier.size(37.dp), enabled = enabled) { Icon(icon, description, Modifier.size(23.dp)) }
+        Text(label, style = MaterialTheme.typography.labelSmall, color = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.outline)
+    }
 }

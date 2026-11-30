@@ -205,10 +205,11 @@ fun JiuLiApp(runtime: RuntimeManager, protocols: ProtocolController, appearance:
                                         { managementTab = it; showManagement = true }, runtime)
                                     Page.AI -> AiScreen(protocols) { route ->
                                         when (route) {
-                                            "plugins", "database", "versions", "accounts" -> {
+                                            "plugins", "database", "versions", "accounts", "plugin_config", "sandbox" -> {
                                                 managementTab = when (route) {
                                                     "database" -> ManagementTab.DATABASE; "versions" -> ManagementTab.VERSIONS
-                                                    "accounts" -> ManagementTab.ACCOUNTS; else -> ManagementTab.PLUGINS
+                                                    "accounts" -> ManagementTab.ACCOUNTS; "plugin_config" -> ManagementTab.CONFIG
+                                                    "sandbox" -> ManagementTab.SANDBOX; else -> ManagementTab.PLUGINS
                                                 }; showManagement = true
                                             }
                                             else -> navigate(when (route) {

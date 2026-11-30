@@ -60,7 +60,7 @@ class AiChecks(private val owner: Instrumentation) {
             val background = JSONObject(tools.execute(workspace, "run_command", JSONObject().put("command", "sleep 15").put("background", true)))
             tools.execute(workspace, "cancel_command", JSONObject().put("id", background.getString("id")))
             val cancelled = JSONObject(tools.execute(workspace, "command_result", JSONObject().put("id", background.getString("id")).put("wait_seconds", 5)))
-            check(cancelled.getString("state") == "cancelled")
+            check(cancelled.getString("state") == "cancelled") { "后台取消未结束：$cancelled" }
             val requests = AtomicInteger()
             FixtureServer { request ->
                 val history = request.getJSONArray("messages")

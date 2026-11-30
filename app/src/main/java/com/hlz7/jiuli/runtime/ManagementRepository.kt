@@ -114,6 +114,7 @@ class LocalManagement(context: Context) {
 
     suspend fun installPlugin(url: String, name: String, ref: String = "", replaceExisting: Boolean = false,
                               credentials: PluginGitCredentials? = null): String = withContext(Dispatchers.IO) {
+        check(runtime.state.value.installed) { "尚未安装本机运行环境，请先前往环境页完成安装；安装插件无需启动框架。" }
         requireIdle()
         val parsed = URI(url)
         require(parsed.scheme == "https" && !parsed.host.isNullOrBlank() && parsed.userInfo == null &&
@@ -212,6 +213,20 @@ class LocalManagement(context: Context) {
         result.sortedWith(compareBy<String> { !it.equals("README.md", true) }.thenBy { it })
     }
 
+    suspend fun configurationFiles(): List<String> = withContext(Dispatchers.IO) {
+        val root = files.resolve(emptyList())
+        val found = mutableListOf<String>()
+        fun scan(current: File, depth: Int) {
+            if (depth > 7 || found.size >= 2000 || Files.isSymbolicLink(current.toPath())) return
+            if (current.isDirectory) {
+                if (current.name !in setOf(".git", "node_modules", "logs", "temp")) current.listFiles().orEmpty().forEach { scan(it, depth + 1) }
+            } else if (current.extension.lowercase() in setOf("json", "yaml", "yml", "toml", "ini", "conf") || current.name == ".env")
+                found.add(current.relativeTo(root).invariantSeparatorsPath)
+        }
+        listOf("config", "plugins").forEach { scan(files.resolve(listOf(it)), 0) }
+        found.sorted()
+    }
+
     suspend fun readPluginDocument(name: String, path: String): String = withContext(Dispatchers.IO) {
         require(path in pluginDocuments(name)) { "文档不存在或路径不允许" }
         val document = files.resolve(listOf("plugins", name) + path.split('/'))
@@ -256,6 +271,10 @@ class LocalManagement(context: Context) {
             "printf '\\n=== 最近 50 条提交 ===\\n'; git log -50 --date=short --format='%h %ad %s'; " +
             "printf '\\n=== 本地修改 ===\\n'; git status --short; git diff --stat; git diff --no-ext-diff --unified=2 -- . ':!pnpm-lock.yaml'"
         if (fetch) runtime.withStoppedFiles { shell(script, 120) } else shell(script, 30)
+    }
+    suspend fun versionReferences(id: String): List<String> = withContext(Dispatchers.IO) {
+        shell("set -e; cd ${quote(guestPath(id))}; git for-each-ref --sort=-creatordate --count=80 --format='%(refname:short)' refs/heads refs/remotes refs/tags", 30)
+            .lineSequence().map(String::trim).filter(String::isNotBlank).toList()
     }
 
     suspend fun checkoutVersion(id: String, ref: String): String = withContext(Dispatchers.IO) {

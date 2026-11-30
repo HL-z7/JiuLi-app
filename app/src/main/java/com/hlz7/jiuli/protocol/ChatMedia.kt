@@ -66,9 +66,24 @@ class ChatMedia private constructor(context: Context) {
     suspend fun importAudio(uri: Uri): String = withContext(Dispatchers.IO) {
         val bytes = app.contentResolver.openInputStream(uri)?.use { bounded(it, 10L * 1024 * 1024) } ?: error("无法读取语音")
         require(bytes.size > 8) { "语音文件为空" }
-        val name = digest(bytes) + ".amr"
+        val type = app.contentResolver.getType(uri).orEmpty()
+        val extension = when { bytes.copyOfRange(0, 6).toString(Charsets.US_ASCII) == "#!AMR\n" -> "amr"
+            type.contains("mpeg") -> "mp3"; type.contains("ogg") -> "ogg"; type.contains("wav") -> "wav"; else -> "m4a" }
+        val name = digest(bytes) + ".$extension"
         File(outgoing, name).writeBytes(bytes)
         name
+    }
+    suspend fun importFile(uri: Uri): String = withContext(Dispatchers.IO) {
+        val bytes = app.contentResolver.openInputStream(uri)?.use { bounded(it, 10L * 1024 * 1024) } ?: error("无法读取文件")
+        require(bytes.isNotEmpty()) { "文件为空" }
+        val name = digest(bytes) + ".bin"
+        File(outgoing, name).writeBytes(bytes)
+        name
+    }
+    suspend fun fileUpload(key: String, name: String): JSONObject = withContext(Dispatchers.IO) {
+        val file = local(key)
+        require(file.isFile && file.length() <= 10L * 1024 * 1024 && name.length in 1..255 && '/' !in name && '\\' !in name)
+        JSONObject().put("file", "base64://" + Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)).put("name", name)
     }
     suspend fun recordSegment(key: String): JSONObject = withContext(Dispatchers.IO) {
         val file = local(key)

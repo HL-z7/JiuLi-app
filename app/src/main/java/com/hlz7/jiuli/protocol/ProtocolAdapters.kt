@@ -287,6 +287,17 @@ class OneBotV11Adapter : BaseProtocolAdapter() {
 
     override suspend fun action(action: String, session: ChatSession?, params: JSONObject): Result<JSONObject> {
         val cfg = config ?: return Result.failure(IllegalStateException("尚未连接协议端"))
+        if (action == "uploadFile") {
+            if (session == null) return Result.failure(IllegalStateException("请先选择会话"))
+            val method = if (session.isGroup) "upload_group_file" else "upload_private_file"
+            val body = JSONObject(params.toString()).put(if (session.isGroup) "group_id" else "user_id", session.id.substringAfter(':').toLong())
+            return httpJson("${cfg.baseUrl.trimEnd('/')}/$method", cfg.accessToken, body).mapCatching {
+                check(it.optInt("retcode") == 0 && it.optString("status") !in setOf("failed", "error")) {
+                    it.optString("message").ifBlank { "协议端不支持本机文件上传扩展" }
+                }
+                it.optJSONObject("data") ?: JSONObject().put("ok", true)
+            }
+        }
         val names = mapOf("forward" to "get_forward_msg", "recall" to "delete_msg", "poke" to "send_poke",
             "members" to "get_group_member_list", "groupInfo" to "get_group_info", "account" to "get_login_info",
             "status" to "get_status", "version" to "get_version_info", "message" to "get_msg",
@@ -485,6 +496,7 @@ class IcqqWebAdapter : BaseProtocolAdapter() {
             "status" -> "/api/system-info"
             "profile" -> "/api/bot/$selfId/profile?userId=${URLEncoder.encode(params.optString("user_id"), "UTF-8")}"
             "groupRequests" -> "/api/group/join-requests?selfId=$selfId"
+            "muteList" -> "/api/group/mute-list?selfId=$selfId&groupId=$target"
             "groupFiles", "folderFiles" -> "/api/group/files?selfId=$selfId&groupId=$target&folderId=${URLEncoder.encode(params.optString("folder_id"), "UTF-8")}"
             "groupFile" -> "/api/group/file-url?selfId=$selfId&groupId=$target&folderId=${URLEncoder.encode(params.optString("folder_id"), "UTF-8")}&fileId=${URLEncoder.encode(params.optString("file_id"), "UTF-8")}"
             "record", "video", "file" -> {
