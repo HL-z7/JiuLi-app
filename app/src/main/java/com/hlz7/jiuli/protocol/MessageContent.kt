@@ -5,6 +5,7 @@ import org.json.JSONObject
 
 data class MessagePart(val type: String, val data: JSONObject) {
     fun value(key: String) = data.optString(key).takeUnless { it == "null" }.orEmpty()
+    val resourceId get() = value("resid").ifBlank { value("id") }.ifBlank { value("message_id") }
 }
 
 object MessageContent {
@@ -23,7 +24,41 @@ object MessageContent {
 
     fun parse(array: JSONArray): List<MessagePart> = (0 until array.length()).mapNotNull { index ->
         val item = array.optJSONObject(index) ?: return@mapNotNull (array.opt(index) as? String)?.let { MessagePart("text", JSONObject().put("text", it)) }
-        MessagePart(item.optString("type", "unknown"), item.optJSONObject("data") ?: item)
+        val type = when (val name = item.optString("type", "unknown")) {
+            "multimsg" -> "forward"
+            "long_message" -> "long_msg"
+            else -> name
+        }
+        val nested = item.optJSONObject("data")
+        val data = if (nested != null && type in setOf("long_msg", "forward", "image", "flash", "bface", "markdown")) {
+            JSONObject(item.toString()).apply {
+                remove("data")
+                nested.keys().forEach { key -> put(key, nested.get(key)) }
+            }
+        } else nested ?: item
+        MessagePart(type, data)
+    }
+
+    fun containerNodes(part: MessagePart): JSONArray? =
+        (part.data.optJSONArray("data") ?: part.data.optJSONArray("messages") ?: part.data.optJSONArray("nodes"))?.takeIf { it.length() > 0 }
+
+    fun expandedNodes(response: JSONObject): JSONArray =
+        response.optJSONArray("messages") ?: response.optJSONArray("items") ?: response.optJSONArray("nodes")
+        ?: response.optJSONObject("data")?.let(::expandedNodes)
+        ?: response.optJSONArray("message")?.let { JSONArray().put(JSONObject().put("message", it)) }
+        ?: JSONArray()
+
+    fun nodeParts(node: JSONObject): JSONArray {
+        val row = node.optJSONObject("_app_preview") ?: node
+        val nested = row.optJSONObject("data")
+        row.optJSONArray("message")?.let { return it }
+        row.optJSONArray("content")?.let { return it }
+        nested?.optJSONArray("message")?.let { return it }
+        nested?.optJSONArray("content")?.let { return it }
+        val content = (row.opt("content") as? String) ?: (row.opt("message") as? String)
+        return if (!content.isNullOrBlank()) JSONArray().apply {
+            cq(content).forEach { put(JSONObject().put("type", it.type).put("data", it.data)) }
+        } else JSONArray()
     }
 
     fun cq(text: String): List<MessagePart> {
@@ -52,6 +87,7 @@ object MessageContent {
             "image", "flash", "bface" -> "[图片]"
             "record", "voice" -> "[语音]"
             "forward", "node" -> "[合并转发]"
+            "long_msg" -> "[长消息]"
             "video" -> "[视频]"
             "poke" -> "[戳一戳]"
             "face" -> "[表情 ${part.value("id")}]"

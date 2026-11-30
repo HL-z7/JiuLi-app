@@ -58,9 +58,9 @@ class AiCommandJobs private constructor(private val app: Context) {
                     suspend fun execute() {
                         val process = if (workspace.framework) RuntimeManager.get(app).openShell(
                             "cd ${LocalManagement.quote("/root/jiuli" + directory.takeIf { it.isNotBlank() }?.let { "/$it" }.orEmpty())}\n$command")
-                        else ProcessBuilder("/system/bin/sh", "-c", command).directory(workingDirectory).redirectErrorStream(true).start()
+                        else RuntimeManager.get(app).openIndependentShell(command, workingDirectory)
                         val owner = currentCoroutineContext()
-                        val watcher = launch { try { awaitCancellation() } finally { process.destroy() } }
+                        val watcher = launch(start = CoroutineStart.UNDISPATCHED) { try { awaitCancellation() } finally { process.destroy() } }
                         update(id) { it.copy(state = "running") }
                         try {
                             process.outputStream.close()
@@ -81,7 +81,12 @@ class AiCommandJobs private constructor(private val app: Context) {
                             val exit = process.waitFor()
                             update(id) { it.copy(state = if (exit == 0) "completed" else "failed", exit = exit) }
                         } catch (failure: java.io.IOException) { owner.ensureActive(); throw failure }
-                        finally { watcher.cancel(); process.destroy() }
+                        finally {
+                            watcher.cancel(); process.destroy()
+                            withContext(NonCancellable + Dispatchers.IO) {
+                                if (!process.waitFor(6, java.util.concurrent.TimeUnit.SECONDS)) process.destroyForcibly()
+                            }
+                        }
                     }
                     if (workspace.framework) RuntimeManager.get(app).withStoppedFiles { execute() } else execute()
                 }

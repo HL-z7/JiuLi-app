@@ -16,6 +16,7 @@ import com.hlz7.jiuli.runtime.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 @Composable
@@ -32,10 +33,15 @@ fun HomeScreen(state: RuntimeState, protocols: ProtocolUiState, onStart: () -> U
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     var appMemory by remember { mutableLongStateOf(0) }
-    LaunchedEffect(source, refresh) {
+    var device by remember { mutableStateOf(JSONObject()) }
+    var localInfo by remember { mutableStateOf<JSONObject?>(null) }
+    LaunchedEffect(Unit) { while (true) { delay(15_000); refresh++ } }
+    LaunchedEffect(source, refresh, state.running) {
         loading = true; error = null
         try {
             appMemory = withContext(Dispatchers.IO) { Debug.getPss() * 1024 }
+            device = withContext(Dispatchers.IO) { DeviceSnapshot.read(context) }
+            if (source == null && state.running) localInfo = runCatching { PanelApi.local(context).call("/api/system-info") }.getOrNull()
             info = source?.let { PanelApi(it).call("/api/system-info") }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { error = failure.message }
@@ -109,6 +115,42 @@ fun HomeScreen(state: RuntimeState, protocols: ProtocolUiState, onStart: () -> U
             }
         }
         item { SectionHeading("常用功能") }
+        if (source == null) item {
+            Panel {
+                SectionHeading("设备与系统", device.optString("device"))
+                DashboardLine("Android", device.optString("android"))
+                DashboardLine("架构 / CPU", "${device.optString("arch")} · ${device.optInt("cores")} 核")
+                val total = device.optLong("memoryTotal")
+                val used = total - device.optLong("memoryAvailable")
+                DashboardLine("系统内存", "${formatBytes(used)} / ${formatBytes(total)}")
+                if (total > 0) LinearProgressIndicator(progress = { (used.toFloat() / total).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                DashboardLine("电池", "${device.optString("battery")} · ${if (device.optBoolean("charging")) "充电中" else "使用电池"}")
+                DashboardLine("App / 框架", "${device.optString("appVersion")} / ${device.optString("frameworkVersion")}")
+                DashboardLine("运行时长", if (state.running) formatUptime(android.os.SystemClock.elapsedRealtime() - state.startedAtElapsedMs) else "已停止")
+                DashboardLine("Node.js", localInfo?.optString("node") ?: "启动框架后可读取")
+            }
+        }
+        item { Panel {
+            SectionHeading("协议与连接", "${protocols.configs.size} 个已保存连接")
+            protocols.configs.forEachIndexed { index, config ->
+                DashboardLine("${config.kind.label} · ${config.selfId}", if (index == protocols.activeIndex) protocols.status else "未连接")
+                Text(config.baseUrl, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            localInfo?.optJSONArray("bots")?.let { bots -> repeat(bots.length()) { index -> val bot = bots.getJSONObject(index)
+                DashboardLine(bot.optString("nickname"), "${bot.optString("id")} · ${bot.optString("adapter")}")
+            } }
+            TextButton(onMessages) { Text("管理消息协议") }
+        } }
+        if (source == null) item { Panel {
+            SectionHeading("配置概览", "只显示运行参数，不展示密码或令牌")
+            DashboardLine("运行环境", if (state.installed) "已安装" else "未安装")
+            DashboardLine("进程阶段", state.phase)
+            DashboardLine("堆上限", "${state.heapMb} MiB")
+            DashboardLine("配置文件", "${device.optInt("configFiles")} 个顶层配置")
+            DashboardLine("共享状态", state.workspaceStatus)
+            DashboardLine("同步时间", if (state.workspaceLastSyncAt > 0) formatTime(state.workspaceLastSyncAt, "MM-dd HH:mm") else "尚未同步")
+            TextButton({ onManagement(ManagementTab.CONFIG) }) { Text("配置中心") }
+        } }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 DashboardShortcut("消息", Icons.Rounded.Forum, onMessages, Modifier.weight(1f))
@@ -131,7 +173,7 @@ fun HomeScreen(state: RuntimeState, protocols: ProtocolUiState, onStart: () -> U
 
 @Composable
 private fun DashboardMetric(title: String, value: String, description: String, modifier: Modifier) {
-    Surface(modifier, color = MaterialTheme.colorScheme.surface.copy(alpha = .65f), shape = CardShape) {
+    Surface(modifier, color = MaterialTheme.colorScheme.surface.copy(alpha = .85f), shape = CardShape, border = surfaceOutline()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(value, style = MaterialTheme.typography.headlineSmall)
@@ -148,7 +190,7 @@ private fun DashboardLine(title: String, value: String) {
 }
 @Composable
 private fun DashboardShortcut(title: String, icon: androidx.compose.ui.graphics.vector.ImageVector, click: () -> Unit, modifier: Modifier) {
-    Surface(onClick = click, modifier = modifier, shape = CardShape, color = MaterialTheme.colorScheme.surface.copy(alpha = .65f)) {
+    Surface(onClick = click, modifier = modifier, shape = CardShape, color = MaterialTheme.colorScheme.surface.copy(alpha = .85f), border = surfaceOutline()) {
         Column(Modifier.padding(vertical = 16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
             Text(title, style = MaterialTheme.typography.labelMedium)

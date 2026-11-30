@@ -13,25 +13,65 @@ import java.security.MessageDigest
 data class AppUpdateState(
     val busy: Boolean = false, val phase: String = "", val progress: Float = 0f,
     val releases: List<SourceRelease> = emptyList(), val error: String? = null, val apk: File? = null,
+    val unread: Boolean = false, val availableTag: String? = null,
 )
 
-class AppUpdates private constructor(context: Context) {
+internal object UpdateVersion {
+    fun parse(tag: String): List<Int>? {
+        val match = Regex("[vV]?(\\d+)\\.(\\d+)\\.(\\d+)").matchEntire(tag.trim()) ?: return null
+        return match.groupValues.drop(1).map { it.toIntOrNull() ?: return null }
+    }
+    fun compare(a: String, b: String): Int? {
+        val left = parse(a) ?: return null
+        val right = parse(b) ?: return null
+        for (i in left.indices) if (left[i] != right[i]) return left[i].compareTo(right[i])
+        return 0
+    }
+}
+
+class AppUpdates internal constructor(context: Context,
+    private val releaseLookup: (suspend (ProtocolSource) -> List<SourceRelease>)? = null,
+    noticeStore: String = "update-notices") {
     private val app = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutable = MutableStateFlow(AppUpdateState())
     val state: StateFlow<AppUpdateState> = mutable
     private var job: Job? = null
     private var downloads: GitHubSources? = null
+    private val notices = app.getSharedPreferences(noticeStore, Context.MODE_PRIVATE)
+    private val currentVersion = app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty()
+    private val noticeLock = Any()
+    private var viewing = false
+    private var noticeKey: String? = null
+    fun onUpdatePage(visible: Boolean) = synchronized(noticeLock) {
+        viewing = visible
+        val key = noticeKey
+        val tag = mutable.value.availableTag
+        if (key != null && tag != null) {
+            notices.edit().putString(key, tag).apply()
+            mutable.update { it.copy(unread = false) }
+        }
+    }
     fun reset() { if (!mutable.value.busy) mutable.value = AppUpdateState() }
     fun check() {
         if (mutable.value.busy) return
         mutable.update { it.copy(busy = true, phase = "正在检查 App Release", error = null) }
         job = scope.launch {
             try {
-                val source = SourcePreferences(app, "app-update-sources", "HL-z7/JiuLi-app").load()
+                val source = preferences(app).load()
                 val client = GitHubSources(app).also { downloads = it }
-                val releases = client.releases(source)
-                mutable.update { it.copy(releases = releases, phase = if (releases.isEmpty()) "仓库暂无已发布的 Release" else "已读取 ${releases.size} 个发行版本") }
+                val releases = releaseLookup?.invoke(source) ?: client.releases(source, includePrereleases = false)
+                val latest = releases.filter { release -> release.assets.any { it.name.endsWith(".apk", true) } &&
+                    (UpdateVersion.compare(release.tag, currentVersion) ?: 0) > 0 }
+                    .maxWithOrNull { a, b -> UpdateVersion.compare(a.tag, b.tag) ?: 0 }
+                synchronized(noticeLock) {
+                    val key = "seen.${source.repository.lowercase()}"
+                    noticeKey = key
+                    if (viewing && latest != null) notices.edit().putString(key, latest.tag).apply()
+                    val unread = latest != null && (UpdateVersion.compare(latest.tag, notices.getString(key, "").orEmpty()) ?: 1) > 0
+                    mutable.update { it.copy(releases = releases, availableTag = latest?.tag, unread = unread,
+                        phase = when { latest != null -> "有新版本 ${latest.tag}"; releases.isEmpty() -> "仓库暂无已发布的 Release"; else -> "已是最新版本" }) }
+                }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { mutable.update { it.copy(phase = "检查未完成", error = failure.message ?: "检查更新失败") } }
             finally { downloads = null; mutable.update { it.copy(busy = false) } }
@@ -44,9 +84,10 @@ class AppUpdates private constructor(context: Context) {
         job = scope.launch {
             try {
                 require(asset.name.endsWith(".apk", true)) { "请选择 APK 安装包" }
-                val source = SourcePreferences(app, "app-update-sources", "HL-z7/JiuLi-app").load()
+                val source = preferences(app).load()
                 val client = GitHubSources(app).also { downloads = it }
-                val downloaded = client.download(source, release, asset, checksum) { p ->
+                val downloadSource = if (release.privateRepository && source.proxy == DEFAULT_PROXY) source.copy(proxy = "") else source
+                val downloaded = client.download(downloadSource, release, asset, checksum) { p ->
                     mutable.update { it.copy(progress = p.fraction) }
                 }
                 val directory = File(app.cacheDir, "updates").apply { mkdirs() }
@@ -89,6 +130,8 @@ class AppUpdates private constructor(context: Context) {
             (installedKeys.size <= 1 || accepted == installedKeys)) { "APK 签名与已安装版本不一致，请使用相同签名的发行包" }
     }
     companion object {
+        const val DEFAULT_PROXY = "https://v4.gh-proxy.org/"
+        fun preferences(context: Context) = SourcePreferences(context, "app-update-sources", "HL-z7/JiuLi-app", DEFAULT_PROXY)
         @Volatile private var instance: AppUpdates? = null
         fun get(context: Context): AppUpdates = instance ?: synchronized(this) { instance ?: AppUpdates(context).also { instance = it } }
     }

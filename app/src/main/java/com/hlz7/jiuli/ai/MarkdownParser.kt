@@ -4,6 +4,7 @@ sealed interface MarkdownBlock {
     data class Paragraph(val text: String) : MarkdownBlock
     data class Heading(val text: String, val level: Int) : MarkdownBlock
     data class Code(val text: String, val language: String) : MarkdownBlock
+    data class Image(val url: String, val alt: String) : MarkdownBlock
     data class Quote(val text: String) : MarkdownBlock
     data class ListRow(val text: String, val marker: String, val depth: Int, val checked: Boolean? = null) : MarkdownBlock
     data class Table(val header: List<String>, val rows: List<List<String>>, val alignment: List<Int>) : MarkdownBlock
@@ -15,6 +16,7 @@ object MarkdownParser {
     private val heading = Regex("^\\s{0,3}(#{1,6})\\s+(.+?)(?:\\s+#+)?$")
     private val item = Regex("^(\\s*)([-+*]|\\d+[.)])\\s+(.+)$")
     private val task = Regex("^\\[([ xX])]\\s+(.*)$")
+    private val image = Regex("^\\s*!\\[([^]]*)]\\((https://[^\\s)]+)(?:\\s+\"[^\"]*\")?\\)\\s*$")
     fun cells(line: String): List<String> {
         val content = line.trim().removePrefix("|").removeSuffix("|")
         val result = mutableListOf<String>()
@@ -41,13 +43,15 @@ object MarkdownParser {
         var index = 0
         fun special(at: Int): Boolean {
             val line = lines[at]
-            return line.isBlank() || fence.matches(line) || heading.matches(line) || item.matches(line) ||
+            return line.isBlank() || fence.matches(line) || heading.matches(line) || item.matches(line) || image.matches(line) ||
                 line.trimStart().startsWith(">") || line.trim().matches(Regex("(?:\\*\\s*){3,}|(?:-\\s*){3,}|(?:_\\s*){3,}")) ||
                 (at + 1 < lines.size && line.contains('|') && divider(lines[at + 1]))
         }
         while (index < lines.size) {
             val line = lines[index]
             if (line.isBlank()) { index++; continue }
+            val picture = image.matchEntire(line)
+            if (picture != null) { result.add(MarkdownBlock.Image(picture.groupValues[2], picture.groupValues[1])); index++; continue }
             val start = fence.matchEntire(line)
             if (start != null) {
                 val delimiter = start.groupValues[1]

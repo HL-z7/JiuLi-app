@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -63,6 +64,9 @@ fun AiScreen(protocols: ProtocolController, onNavigate: (String) -> Unit) {
     var permissions by remember { mutableStateOf(false) }
     var allowFull by remember { mutableStateOf(false) }
     var showJobs by remember { mutableStateOf(false) }
+    var providers by remember { mutableStateOf(false) }
+    var quickModel by remember { mutableStateOf(false) }
+    var usage by remember { mutableStateOf(false) }
     var rename by remember { mutableStateOf<AiSession?>(null) }
     var deleting by remember { mutableStateOf<AiSession?>(null) }
     var editWorkspace by remember { mutableStateOf<AiWorkspace?>(null) }
@@ -124,8 +128,14 @@ fun AiScreen(protocols: ProtocolController, onNavigate: (String) -> Unit) {
             IconButton(onClick = { drawer = true }) { Icon(Icons.Rounded.Forum, "AI 会话记录") }
             IconButton(onClick = { workspaces = true }, enabled = !state.busy) { Icon(Icons.Rounded.CreateNewFolder, "AI 工作区") }
             IconButton(onClick = { settings = true }, enabled = !state.busy) { Icon(Icons.Rounded.Tune, "AI 接口设置") }
+            IconButton(onClick = { usage = true }) { Icon(Icons.Rounded.QueryStats, "上下文与用量") }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .4f))
+        val statistics = remember(shownMessages) { AiUsage.summarize(JSONArray(shownMessages)) }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            AssistChip(onClick = { providers = true }, label = { Text(archive.providers.firstOrNull { it.id == archive.activeProvider }?.label ?: "供应商") })
+            AssistChip(onClick = { quickModel = true }, label = { Text("${archive.settings.model.ifBlank { "选模型" }} · ${archive.settings.reasoning.label}") })
+        }
         if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         (uiError ?: state.error)?.let {
             ErrorNotice(it, Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
@@ -149,7 +159,7 @@ fun AiScreen(protocols: ProtocolController, onNavigate: (String) -> Unit) {
                         }
                         listOf("检查框架启动失败的原因，先不要修改文件", "看看插件有哪些缺失依赖，给我修复方案", "我想修改背景和主题，帮我找到配置入口").forEach { prompt ->
                             Surface(onClick = { draft = prompt }, shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surface.copy(alpha = .5f), modifier = Modifier.fillMaxWidth()) {
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = .86f), modifier = Modifier.fillMaxWidth(), border = surfaceOutline()) {
                                 Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Text(prompt, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                                     Icon(Icons.Rounded.NorthWest, null, Modifier.size(16.dp))
@@ -164,7 +174,8 @@ fun AiScreen(protocols: ProtocolController, onNavigate: (String) -> Unit) {
                     val text = row.optString("content").takeUnless { it == "null" }.orEmpty()
                     when (role) {
                         "user" -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-                            Surface(shape = RoundedCornerShape(20.dp, 20.dp, 4.dp, 20.dp), color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = .8f),
+                            Surface(shape = RoundedCornerShape(20.dp, 20.dp, 10.dp, 20.dp), color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = .9f),
+                                border = surfaceOutline(.5f),
                                 modifier = Modifier.widthIn(max = 340.dp)) { SelectionContainer { Text(text, Modifier.padding(14.dp)) } }
                         }
                         "assistant" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -207,6 +218,20 @@ fun AiScreen(protocols: ProtocolController, onNavigate: (String) -> Unit) {
                 follow = true; scope.launch { list.animateScrollToItem((list.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)) }
             }, modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp)) { Icon(Icons.Rounded.KeyboardArrowDown, "查看最新 AI 内容") }
         }
+        if (rows.isNotEmpty()) Row(Modifier.fillMaxWidth().clickable { usage = true }.padding(horizontal = 16.dp, vertical = 5.dp)) {
+            val total = if (statistics.requests > 0) "${statistics.input + statistics.output} tok" else "${statistics.characters} 字"
+            val cache = statistics.cacheRate?.let { "%.0f%%".format(it) } ?: "—"
+            val speed = statistics.tokensPerSecond?.let { "%.0f tok/s".format(it) } ?: "—"
+            Text("${statistics.turns}轮 · ${statistics.tools}工具 · $total · 缓存 $cache · $speed",
+                Modifier.weight(1f).horizontalScroll(rememberScrollState()), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val usedCharacters = remember(shownMessages) { AiHistory.bounded(JSONArray(shownMessages), archive.settings.contextCharacters).toString().length }
+            val fraction = (usedCharacters.toFloat() / archive.settings.contextCharacters).coerceIn(0f, 1f)
+            Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxSize(), strokeWidth = 2.dp,
+                    trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .4f))
+                Text("${(fraction * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
+            }
+        }
         AiComposer(draft, { draft = it }, workspace.name, workspace.permission ?: archive.settings.permission,
             state.busy, !state.loading, send = {
                 try {
@@ -219,7 +244,11 @@ fun AiScreen(protocols: ProtocolController, onNavigate: (String) -> Unit) {
             attach = { logPicker.launch(arrayOf("text/*", "application/json", "application/octet-stream")) },
             knowledge = { knowledge = true }, newSession = { agent.newSession(workspace.id) }, jobs = { showJobs = true })
     }
-    if (settings) AiSettingsDialog(archive.settings, agent, { settings = false })
+    if (settings) AiSettingsDialog(archive.settings, agent, { settings = false }, archive.providers.firstOrNull { it.id == archive.activeProvider })
+    if (providers) AiProviderLibrary(agent) { providers = false }
+    if (quickModel) AiQuickModel(agent) { quickModel = false }
+    if (usage) AiUsagePanel(JSONArray(shownMessages), archive.settings.contextCharacters,
+        state.contextPreview.takeIf { state.contextSession == current?.id }.orEmpty()) { usage = false }
     if (drawer) ModalBottomSheet(onDismissRequest = { drawer = false }) {
         WorkspaceHeader("会话", "按工作区保存 · 本机加密") {
             IconButton(onClick = { drawer = false; agent.newSession(workspace.id) }, enabled = !state.busy) { Icon(Icons.Rounded.Add, "新增 AI 会话") }
@@ -335,7 +364,7 @@ private fun AiToolRow(call: JSONObject, result: String, copy: (String) -> Unit) 
     var expanded by remember(call.optString("id")) { mutableStateOf(false) }
     val fn = call.getJSONObject("function")
     val title = AiTools.specs.firstOrNull { it.name == fn.optString("name") }?.title ?: fn.optString("name")
-    Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .45f)) {
+    Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .8f), border = surfaceOutline(.46f)) {
         Column {
             TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) {
                 Icon(Icons.Rounded.BuildCircle, null, Modifier.size(16.dp)); Spacer(Modifier.width(8.dp))
@@ -382,7 +411,7 @@ private fun AiThinking(thought: String) {
 private fun KnowledgeDialog(dismiss: () -> Unit, navigate: (String) -> Unit) {
     var query by remember { mutableStateOf("") }
     Dialog(dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { Column(Modifier.safeDrawingPadding()) {
+        Surface(Modifier.fillMaxSize().then(entranceMotion("knowledge", panel = true)), color = MaterialTheme.colorScheme.background) { Column(Modifier.safeDrawingPadding()) {
             WorkspaceHeader("功能知识树", "${AiKnowledge.nodes.size} 个知识节点") { IconButton(dismiss) { Icon(Icons.Rounded.Close, "关闭知识树") } }
             OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(16.dp), placeholder = { Text("搜索功能、配置或故障") }, singleLine = true)
             LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {

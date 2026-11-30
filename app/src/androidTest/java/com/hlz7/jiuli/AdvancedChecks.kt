@@ -25,6 +25,9 @@ class AdvancedChecks(private val owner: Instrumentation) {
     fun run() {
         val results = mutableListOf<String>()
         val checks = listOf<Pair<String, () -> Unit>>(
+            "日志终端显示持久化与更新已读标记" to { DisplayUpdateChecks(owner).run() },
+            "未读计数、去重、账号隔离与sq3数据库" to { UnreadChecks(owner).run() },
+            "文件新建、重命名、移动、复制、置顶与回收站安全" to { FileManagerChecks(owner).run() },
             "独立AI文件、搜索替换、命令任务、备份及加密持久化" to { AiChecks(owner).run(useFramework = false) },
             "超过16轮工具处理、完全控制、只读与渠道权限隔离" to { AiPowerChecks(owner).run() },
             "暖纸主题、原生Markdown表格与紧凑输入框" to ::preview,

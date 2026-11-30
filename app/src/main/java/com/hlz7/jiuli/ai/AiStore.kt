@@ -9,7 +9,8 @@ import java.io.File
 
 data class AiArchive(val settings: AiSettings = AiSettings(),
     val workspaces: List<AiWorkspace> = listOf(AiWorkspace("framework", "JiuLi 框架", framework = true), AiWorkspace("independent", "独立工作区")),
-    val sessions: List<AiSession> = emptyList(), val selected: String = "", val providers: List<AiProvider> = emptyList())
+    val sessions: List<AiSession> = emptyList(), val selected: String = "", val providers: List<AiProvider> = emptyList(),
+    val activeProvider: String = "")
 
 /** Separate from runtime/config, so a broken or uninstalled framework never blocks AI.
  * API keys, conversations, and workspace metadata are AES-GCM encrypted with Android Keystore. */
@@ -25,13 +26,15 @@ class AiStore(context: Context, name: String = "state.enc") {
         return AiArchive(AiSettings.read(root.getJSONObject("settings")),
             (0 until workspaces.length()).map { AiWorkspace.read(workspaces.getJSONObject(it)) },
             (0 until sessions.length()).map { AiSession.read(sessions.getJSONObject(it)) }, root.optString("selected"),
-            root.optJSONArray("providers")?.let { data -> (0 until data.length()).map { AiProvider.read(data.getJSONObject(it)) } }.orEmpty())
+            root.optJSONArray("providers")?.let { data -> (0 until data.length()).map { AiProvider.read(data.getJSONObject(it)) } }.orEmpty(),
+            root.optString("activeProvider"))
     }
     @Synchronized fun save(archive: AiArchive) {
         val json = JSONObject().put("settings", archive.settings.json())
             .put("workspaces", JSONArray().apply { archive.workspaces.forEach { put(it.json()) } })
             .put("sessions", JSONArray().apply { archive.sessions.forEach { put(it.json()) } }).put("selected", archive.selected)
             .put("providers", JSONArray().apply { archive.providers.forEach { put(it.json()) } })
+            .put("activeProvider", archive.activeProvider)
         val bytes = json.toString().toByteArray()
         require(bytes.size <= 10 * 1024 * 1024) { "AI 历史达到容量上限，请导出后删除旧会话" }
         file.baseFile.parentFile!!.mkdirs()

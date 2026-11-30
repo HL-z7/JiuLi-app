@@ -29,6 +29,7 @@ class ProtocolController internal constructor(
     private val adapterFactory: (ProtocolKind) -> ProtocolAdapter,
     private val scope: CoroutineScope,
     initialError: String? = null,
+    private val incoming: (String, MessageEnvelope, ProtocolConfig?) -> Unit = { _, _, _ -> },
 ) {
     private class Link(val profile: String, val adapter: ProtocolAdapter)
     private data class ReadTicket(val link: Link?, val profile: String, val epoch: Long, val sessionIdentity: String, val sessionEpoch: Long, val selection: Long)
@@ -155,7 +156,11 @@ class ProtocolController internal constructor(
                 val stillCurrent = synchronized(sessionEpochs) {
                     link === current && historyEpoch == versions.first && (sessionEpochs[identity] ?: 0L) == versions.second
                 }
-                if (stillCurrent) accept(current.profile, listOf(message))
+                if (stillCurrent) {
+                    accept(current.profile, listOf(message))
+                    val config = mutable.value.configs.firstOrNull { MessageIdentity.profileKey(it) == current.profile }
+                    runCatching { incoming(current.profile, message, config) }
+                }
             }
         }
     }
@@ -421,7 +426,11 @@ class ProtocolController internal constructor(
                             ProtocolKind.ONEBOT_V11, ProtocolKind.NAPCAT -> OneBotV11Adapter()
                             ProtocolKind.ICQQ_WEB -> IcqqWebAdapter()
                         }
-                    }, CoroutineScope(SupervisorJob() + Dispatchers.IO), loaded.exceptionOrNull()?.message)
+                    }, CoroutineScope(SupervisorJob() + Dispatchers.IO), loaded.exceptionOrNull()?.message,
+                    { profile, message, config ->
+                        SessionPreferences.get(app).incoming(profile, message)
+                        MessageNotifications.show(app, profile, message, config)
+                    })
             }.also { instance = it }
         }
     }

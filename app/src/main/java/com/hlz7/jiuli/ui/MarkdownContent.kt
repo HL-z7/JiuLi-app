@@ -14,6 +14,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -29,6 +30,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.ContentScale
+import coil3.compose.AsyncImage
+import com.hlz7.jiuli.protocol.*
+import kotlinx.coroutines.CancellationException
+import java.io.File
 import com.hlz7.jiuli.ai.MarkdownBlock
 import com.hlz7.jiuli.ai.MarkdownParser
 
@@ -46,6 +53,7 @@ internal fun MarkdownContent(source: String, copy: (String) -> Unit, fontSize: I
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         blocks.forEach { block -> when (block) {
             is MarkdownBlock.Paragraph -> inline(block.text)
+            is MarkdownBlock.Image -> MarkdownImage(block)
             is MarkdownBlock.Heading -> SelectionContainer {
                 Text(markdownInline(block.text, scheme.primary, scheme.surfaceContainerHighest), Modifier.padding(top = 8.dp),
                     fontSize = when (block.level) { 1 -> (fontSize + 8).sp; 2 -> (fontSize + 5).sp; else -> (fontSize + 2).sp },
@@ -64,14 +72,15 @@ internal fun MarkdownContent(source: String, copy: (String) -> Unit, fontSize: I
                         fontFamily = FontFamily.Monospace, fontSize = (fontSize - 1).sp, lineHeight = (fontSize + 7).sp) }
                 }
             }
-            is MarkdownBlock.Table -> Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, scheme.outlineVariant), color = scheme.surface.copy(alpha = .85f)) {
-                Column(Modifier.horizontalScroll(rememberScrollState())) {
+            is MarkdownBlock.Table -> BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val count = block.header.size.coerceAtLeast(1)
+                val cellWidth = if (count <= 3) maxWidth / count else 150.dp
+                Column(if (count <= 3) Modifier.fillMaxWidth() else Modifier.horizontalScroll(rememberScrollState())) {
                     val count = block.header.size
                     (listOf(block.header) + block.rows).forEachIndexed { rowIndex, row ->
-                        Row(Modifier.background(if (rowIndex == 0) scheme.primaryContainer.copy(alpha = .45f) else if (rowIndex % 2 == 0) scheme.surfaceContainerLow else Color.Transparent)) {
+                        Row(Modifier.background(if (rowIndex == 0) scheme.onSurface.copy(alpha = .045f) else Color.Transparent)) {
                             repeat(count) { column ->
-                                Box(Modifier.widthIn(min = 120.dp, max = 240.dp).width(176.dp).padding(10.dp)) {
+                                Box(Modifier.width(cellWidth).padding(horizontal = 8.dp, vertical = 8.dp)) {
                                     inline(row.getOrNull(column).orEmpty(), bold = rowIndex == 0, align = when (block.alignment.getOrNull(column)) { 0 -> TextAlign.Center; 1 -> TextAlign.End; else -> TextAlign.Start })
                                 }
                             }
@@ -91,6 +100,26 @@ internal fun MarkdownContent(source: String, copy: (String) -> Unit, fontSize: I
             }
             MarkdownBlock.Rule -> HorizontalDivider(Modifier.padding(vertical = 8.dp), color = scheme.outlineVariant)
         } }
+    }
+}
+
+@Composable
+private fun MarkdownImage(block: MarkdownBlock.Image) {
+    val context = LocalContext.current
+    val media = remember { ChatMedia.get(context) }
+    var file by remember(block.url) { mutableStateOf<File?>(null) }
+    var error by remember(block.url) { mutableStateOf<String?>(null) }
+    LaunchedEffect(block.url) {
+        try {
+            val part = MessagePart("image", org.json.JSONObject().put("url", block.url))
+            file = media.load(part, ProtocolConfig(ProtocolKind.ONEBOT_V11, "https://markdown.invalid", selfId = "1"), directImage = true)
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) { error = failure.message }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (file != null) AsyncImage(file, block.alt, imageLoader = media.imageLoader, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp))
+        else Text(if (error != null) "图片无法显示：${block.alt}" else "图片加载中…", style = MaterialTheme.typography.bodySmall)
+        if (block.alt.isNotBlank()) Text(block.alt, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

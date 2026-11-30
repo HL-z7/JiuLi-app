@@ -193,6 +193,14 @@ class RuntimeManager private constructor(context: Context) {
         try { block() } finally { mutable.update { it.copy(busy = false) } }
     }
 
+    internal fun openIndependentShell(script: String, directory: File): Process {
+        require(script.isNotBlank() && script.length <= 16_000)
+        require(directory.canonicalFile.toPath().startsWith(app.filesDir.canonicalFile.toPath()) && directory.isDirectory) { "命令目录不在应用工作区" }
+        verifyNative()
+        return ProcessBuilder("${app.applicationInfo.nativeLibraryDir}/libprocess-runner.so", "/system/bin/sh", "-c", script)
+            .directory(directory).redirectErrorStream(true).start()
+    }
+
     internal fun openShell(script: String, terminal: Boolean = false, terminalColumns: Int = 100, terminalRows: Int = 28): Process {
         check(marker.isFile) { "请先安装运行环境" }
         verifyNative()
@@ -331,12 +339,15 @@ class RuntimeManager private constructor(context: Context) {
                 importWorkspace()
                 mutable.update { it.copy(busy = true, phase = "正在启动机器人") }
                 val heap = mutable.value.heapMb
+                LocalFrameworkBridge.prepare(app)
                 val process = guestProcess("""
                     redis-server --bind 127.0.0.1 --port 6379 --save '' --appendonly no &
                     redis_pid=${'$'}!
                     trap 'kill ${'$'}redis_pid 2>/dev/null || true' EXIT
                     cd /root/jiuli
                     ${frameworkEnvironment(heap)}
+                    export JIULI_APP_BRIDGE=/host-app-bridge
+                    export NODE_OPTIONS="${'$'}NODE_OPTIONS --import=/host-app-bridge/app-bridge.mjs"
                     node . start
                 """.trimIndent()).start()
                 bot = process
@@ -501,6 +512,7 @@ class RuntimeManager private constructor(context: Context) {
             "-r", guest.absolutePath, "-b", "/dev", "-b", "/proc", "-b", "/sys", "-b", "${cache.absolutePath}:/host-downloads",
             "-b", "${File(root, "shm").apply { mkdirs() }.absolutePath}:/dev/shm",
             "-b", "${protocolDirectory().absolutePath}:/root/jiuli-nc", "-w", "/root",
+            "-b", "${LocalFrameworkBridge.directory(app).absolutePath}:/host-app-bridge",
             "/usr/bin/env", "-i", "HOME=/root", "USER=root", "LANG=C.UTF-8", "TERM=xterm-256color",
             "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "JIULI_NO_AUTO_INSTALL=1", "PUPPETEER_SKIP_DOWNLOAD=1",
             "TZ=${java.util.TimeZone.getDefault().id}",
