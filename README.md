@@ -1,14 +1,38 @@
-# JiuLi Android
+<div align="center">
+  <img src="./assets/jiuli-app-icon.svg" width="144" alt="JiuLi App icon" />
+  <h1>JiuLi App</h1>
+  <p><strong>把 JiuLi 框架装进口袋里的原生 Android 控制台、消息中心与移动工作台。</strong></p>
+  <p>
+    <a href="https://github.com/HL-z7/JiuLi-app/releases/latest"><img src="https://img.shields.io/github/v/release/HL-z7/JiuLi-app?display_name=tag&label=release" alt="Latest release" /></a>
+    <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white" alt="Android 8.0+" />
+    <img src="https://img.shields.io/badge/Kotlin-2.x-7F52FF?logo=kotlin&logoColor=white" alt="Kotlin" />
+    <img src="https://img.shields.io/badge/UI-Jetpack%20Compose-4285F4?logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" />
+    <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="Apache 2.0" /></a>
+  </p>
+  <p>
+    <a href="https://github.com/HL-z7/JiuLi-app/releases/latest"><strong>下载最新 APK</strong></a>
+    ·
+    <a href="https://hlz7.com/jiuli/app/"><strong>App 介绍</strong></a>
+    ·
+    <a href="https://hlz7.com/jiuli/app-install/"><strong>安装指南</strong></a>
+    ·
+    <a href="https://github.com/HL-z7/JiuLi"><strong>JiuLi 框架</strong></a>
+  </p>
+</div>
 
-JiuLi Android（JiuLi App）是 [JiuLi](https://github.com/HL-z7/JiuLi) 框架的原生 Android 控制台、消息客户端和移动运维工作台，使用 Kotlin 与 Jetpack Compose 编写。
+JiuLi App 是 [JiuLi](https://github.com/HL-z7/JiuLi) 框架的原生 Android 客户端，使用 Kotlin、Jetpack Compose 与 Material 3 编写。它把环境部署、运行控制、日志终端、文件编辑、插件与数据库维护、账号管理、协议消息和独立 AI 助手放进一套移动端界面，适合随时查看框架状态、处理告警和维护运行中的机器人。
 
-应用把环境安装、运行控制、日志与终端、文件编辑、插件与数据库维护、账号管理、协议消息和独立 AI 助手放进同一套 Android 原生界面。框架服务、消息协议端和 AI 服务都由用户明确配置；App 不内置 QQ 账号、个人访问令牌或付费模型密钥。
+App 不会内置 QQ 账号、访问令牌或模型密钥。JiuLi 环境、OneBot 11、NapCat/NC、icqq-web 和第三方 AI 服务都由用户自行配置；所有运行时下载都会在用户明确触发后执行，并校验固定来源与 SHA-256。
 
-当前版本：**0.13.0**
+| 你想做的事 | JiuLi App 提供什么 |
+| --- | --- |
+| 在手机上部署和维护 JiuLi | 一键安装环境、共享工作区、启停与重启、Node 堆配置、运行诊断 |
+| 随时查看机器人在做什么 | 仪表盘、彩色日志、交互 stdin、独立 PTY 终端、历史会话与全屏阅读 |
+| 不打开电脑也能处理配置 | 文件管理、原生代码编辑器、插件市场、锅巴配置、SQLite/Redis 与 Git 版本管理 |
+| 在一个客户端里收发消息 | OneBot 11、NapCat/NC、icqq-web 统一消息适配层，支持富媒体、引用、合并转发、戳一戳与管理操作 |
+| 框架故障时仍能排障 | 与框架分离的 AI 助手、功能知识树、上下文用量、权限控制和工具链调用 |
 
-下载与版本记录：[GitHub Releases](https://github.com/HL-z7/JiuLi-app/releases/latest)
-
-使用文档：[hlz7.com](https://hlz7.com)
+> 当前版本：**0.13.0** · 最低支持 Android 8.0（API 26） · 下载与更新记录见 [GitHub Releases](https://github.com/HL-z7/JiuLi-app/releases/latest)。
 
 ## 目录
 

@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">JiuLi App icon</title>
+  <desc id="desc">A blue rounded square with a luminous crystal and eight connected orbital nodes.</desc>
+  <defs>
+    <linearGradient id="bg" x1="64" y1="48" x2="448" y2="464" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#2F3EAA"/>
+      <stop offset=".52" stop-color="#586BD4"/>
+      <stop offset="1" stop-color="#7B8EEB"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="54" y1="30" x2="430" y2="314" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF" stop-opacity=".38"/>
+      <stop offset=".44" stop-color="#FFFFFF" stop-opacity=".07"/>
+      <stop offset="1" stop-color="#DDD4FF" stop-opacity=".18"/>
+    </linearGradient>
+    <linearGradient id="crystal" x1="186" y1="170" x2="334" y2="342" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset=".5" stop-color="#EEF5FF"/>
+      <stop offset="1" stop-color="#BBCBFF"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0" cy="0" r="1" gradientTransform="translate(256 254) rotate(90) scale(184)">
+      <stop stop-color="#DDE7FF" stop-opacity=".32"/>
+      <stop offset=".58" stop-color="#A6C4FF" stop-opacity=".1"/>
+      <stop offset="1" stop-color="#A6C4FF" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="shadow" x="-40%" y="-40%" width="180%" height="180%">
+      <feDropShadow dx="0" dy="18" stdDeviation="20" flood-color="#17206B" flood-opacity=".32"/>
+    </filter>
+    <filter id="nodeGlow" x="-120%" y="-120%" width="340%" height="340%">
+      <feGaussianBlur stdDeviation="7" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <clipPath id="round">
+      <rect width="512" height="512" rx="118"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#round)">
+    <rect width="512" height="512" fill="url(#bg)"/>
+    <path d="M0 0H512V174L0 455V0Z" fill="url(#sheen)"/>
+    <circle cx="256" cy="254" r="184" fill="url(#glow)"/>
+    <path d="M64 426C173 353 324 354 448 428V512H64V426Z" fill="#D9D5FF" opacity=".12"/>
+    <path d="M-30 96C111 6 321 27 548 169" fill="none" stroke="#FFFFFF" stroke-opacity=".09" stroke-width="42"/>
+  </g>
+
+  <g fill="none" stroke-linecap="round">
+    <circle cx="256" cy="256" r="142" stroke="#AFC8FF" stroke-opacity=".25" stroke-width="2"/>
+    <circle cx="256" cy="256" r="167" stroke="#FFFFFF" stroke-opacity=".12" stroke-width="2" stroke-dasharray="3 13"/>
+    <path
+      d="M256 112V400M112 256H400M154 154L358 358M154 358L358 154"
+      stroke="#B7CCFF"
+      stroke-opacity=".48"
+      stroke-width="4"
+    />
+  </g>
+
+  <g filter="url(#shadow)">
+    <path d="M256 165L347 256L256 347L165 256Z" fill="url(#crystal)"/>
+    <path d="M256 203L309 256L256 309L203 256Z" fill="#5C70D5"/>
+    <path d="M256 215L297 256L256 297L215 256Z" fill="#7F91E9"/>
+  </g>
+
+  <g fill="#E4EEFF" filter="url(#nodeGlow)">
+    <circle cx="256" cy="112" r="12"/>
+    <circle cx="400" cy="256" r="12"/>
+    <circle cx="256" cy="400" r="12"/>
+    <circle cx="112" cy="256" r="12"/>
+  </g>
+  <g fill="#FFD8F2" filter="url(#nodeGlow)">
+    <circle cx="154" cy="154" r="10"/>
+    <circle cx="358" cy="154" r="10"/>
+    <circle cx="154" cy="358" r="10"/>
+    <circle cx="358" cy="358" r="10"/>
+  </g>
+
+  <rect x="2" y="2" width="508" height="508" rx="116" fill="none" stroke="#FFFFFF" stroke-opacity=".28" stroke-width="4"/>
+</svg>
