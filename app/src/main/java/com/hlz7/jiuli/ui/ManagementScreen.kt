@@ -40,7 +40,8 @@ import java.net.URLEncoder
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 enum class ManagementTab(val title: String) {
-    OVERVIEW("仪表盘"), PLUGINS("插件市场"), DATABASE("数据库"), VERSIONS("版本管理"), ACCOUNTS("账号管理")
+    OVERVIEW("仪表盘"), PLUGINS("插件市场"), CONFIG("插件配置"), SANDBOX("插件沙盒"),
+    DATABASE("数据库"), VERSIONS("版本管理"), ACCOUNTS("账号管理")
 }
 private typealias Operation = (String, suspend () -> Unit) -> Unit
 
@@ -83,14 +84,14 @@ fun ManagementScreen(runtime: RuntimeManager, protocols: ProtocolController, ini
     BackHandler { if (!busy) onDismiss() }
     CompositionLocalProvider(LocalManagementFeedback provides ManagementFeedback(busy, error, result)) {
     Dialog(onDismissRequest = { if (!busy) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        DialogSystemBars()
+        Surface(Modifier.fillMaxSize().then(entranceMotion("management", panel = true)), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(
                 MaterialTheme.colorScheme.primaryContainer.copy(alpha = .5f), MaterialTheme.colorScheme.background,
                 MaterialTheme.colorScheme.surfaceContainerLow))).windowInsetsPadding(WindowInsets.safeDrawing)) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("管理工作台", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                        Text("维护、扩展与恢复", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("管理工作台", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     }
                     if (onAssistant != null) IconButton(onClick = onAssistant, enabled = !busy) { Icon(Icons.Rounded.AutoAwesome, "用 AI 诊断当前问题") }
                     IconButton(onClick = { revision++ }, enabled = !busy) { Icon(Icons.Rounded.Refresh, "刷新工作台") }
@@ -110,20 +111,16 @@ fun ManagementScreen(runtime: RuntimeManager, protocols: ProtocolController, ini
                             shape = RoundedCornerShape(18.dp), enabled = !busy,
                             color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface.copy(alpha = .65f),
                             border = BorderStroke(1.dp, if (active) MaterialTheme.colorScheme.primary.copy(alpha = .6f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = .4f))) {
-                            Column(Modifier.width(100.dp).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Icon(when (item) {
                                     ManagementTab.PLUGINS -> Icons.Rounded.Extension
                                     ManagementTab.DATABASE -> Icons.Rounded.Storage
                                     ManagementTab.VERSIONS -> Icons.Rounded.History
+                                    ManagementTab.CONFIG -> Icons.Rounded.Tune
+                                    ManagementTab.SANDBOX -> Icons.Rounded.Science
                                     else -> Icons.Rounded.ManageAccounts
                                 }, null, Modifier.size(21.dp), tint = MaterialTheme.colorScheme.primary)
                                 Text(item.title, style = MaterialTheme.typography.labelLarge)
-                                Text(when (item) {
-                                    ManagementTab.PLUGINS -> "$installedCount 已安装 · $recycledCount 回收"
-                                    ManagementTab.DATABASE -> "$databaseCount 个本机数据库"
-                                    ManagementTab.VERSIONS -> "分支 · 标签 · 检查点"
-                                    else -> "${connections.configs.size} 个协议连接"
-                                }, style = MaterialTheme.typography.labelSmall, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
@@ -133,22 +130,26 @@ fun ManagementScreen(runtime: RuntimeManager, protocols: ProtocolController, ini
                     ManagementTab.DATABASE -> "浏览表与记录 · SQL 工作区 · 备份与还原"
                     ManagementTab.VERSIONS -> "检查本地修改 · 比较提交 · 回退到可靠版本"
                     ManagementTab.ACCOUNTS -> "协议连接 · 登录状态 · 账号资料与管理"
+                    ManagementTab.CONFIG -> "插件配置 · 框架配置 · 版本检查与保存"
+                    ManagementTab.SANDBOX -> "框架插件沙盒 · 规则匹配 · 捕获回复"
                     else -> "查看运行状态"
                 }, Modifier.padding(horizontal = 18.dp, vertical = 10.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 error?.let { ErrorNotice(it, Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) }
-                result?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                result?.takeIf { busy }?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                     color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall) }
                 key(target, tab) {
-                    if (tab == ManagementTab.PLUGINS) Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)) {
+                    if (tab == ManagementTab.PLUGINS) Box(Modifier.weight(1f).fillMaxWidth().then(entranceMotion(tab)).padding(horizontal = 16.dp)) {
                         PluginManagement(local, api, revision, busy, run, confirm)
-                    } else LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    } else LazyColumn(Modifier.weight(1f).then(entranceMotion(tab)), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         item {
                             when (tab) {
                                 ManagementTab.OVERVIEW -> ManagementDashboard(runtime, api, revision, run)
                                 ManagementTab.DATABASE -> DatabaseManagement(local, api, revision, busy, run, confirm)
                                 ManagementTab.VERSIONS -> VersionManagement(local, api, revision, busy, run, confirm)
                                 ManagementTab.ACCOUNTS -> AccountManagement(target, api, protocols, revision, busy, run, confirm)
+                                ManagementTab.CONFIG -> ConfigurationManagement(local, api, revision, busy, run, confirm)
+                                ManagementTab.SANDBOX -> SandboxManagement(api ?: remember { PanelApi.local(context) }, busy, run, confirm)
                                 ManagementTab.PLUGINS -> Unit
                             }
                         }
@@ -222,6 +223,24 @@ private fun PluginManagement(local: LocalManagement, api: PanelApi?, revision: I
     var tasks by remember { mutableStateOf<JSONArray?>(null) }
     var readme by remember { mutableStateOf<String?>(null) }
     var info by remember { mutableStateOf("") }
+    var installDialog by remember { mutableStateOf<String?>(null) }
+    var sourceOptions by remember { mutableStateOf(false) }
+    var catalogError by remember { mutableStateOf<String?>(null) }
+    var catalogLoading by remember { mutableStateOf(false) }
+    var catalogRefresh by remember { mutableIntStateOf(0) }
+    LaunchedEffect(section, catalogRefresh, revision) {
+        if (section == 1) {
+            catalogLoading = true
+            catalogError = null
+            try {
+                catalog = if (api == null) PluginCatalog.search(source, "") else api.call("/api/plugins-market/search?kw=").optJSONArray("plugins").objects()
+                    .map { CatalogPlugin(it.optString("name"), it.optString("url"), it.optString("desc")) }
+                if (api == null) prefs.edit().putString("source", source).apply()
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { catalogError = LogRedactor.clean(failure.message ?: "插件库读取失败") }
+            finally { catalogLoading = false }
+        }
+    }
     LaunchedEffect(revision) {
         run("读取已安装插件") {
             if (api == null) installed = local.plugins()
@@ -249,46 +268,46 @@ private fun PluginManagement(local: LocalManagement, api: PanelApi?, revision: I
             }
         }
         if (section != 1) PluginLibrary(local, api, installed, section == 2, busy, run, confirm, Modifier.weight(1f))
-        if (section == 1) LazyColumn(Modifier.weight(1f).fillMaxWidth()) { item {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (section == 1) LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
         Panel {
-            SectionHeading("发现插件", "安装前请核对兼容性与仓库说明")
-            OutlinedTextField(source, { source = it }, label = { Text(if (api == null) "Markdown 索引源" else "添加服务端索引仓库（可选）") }, modifier = Modifier.fillMaxWidth(), maxLines = 3)
+            Row { Text("插件库 · ${catalog.size} 项", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                TextButton({ sourceOptions = !sourceOptions }) { Text("源设置") } }
+            if (sourceOptions) OutlinedTextField(source, { source = it }, label = { Text(if (api == null) "Markdown 索引源" else "添加服务端索引仓库（可选）") }, modifier = Modifier.fillMaxWidth(), maxLines = 3)
             if (api != null && source.isNotBlank()) TextButton(onClick = { val selected = source
                 confirm("向服务端添加插件索引源 $selected？") {
                     api.call("/api/plugins-market/sources", JSONObject().put("name", "App 自定义源").put("url", selected))
                     api.call("/api/plugins-market/refresh", JSONObject())
+                    catalogRefresh++
                 }
             }, enabled = !busy) { Text("添加并刷新索引") }
             OutlinedTextField(keyword, { keyword = it }, label = { Text("搜索名称或功能") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-            Button(onClick = { run("搜索插件") {
-                if (api == null) {
-                    catalog = PluginCatalog.search(source, keyword)
-                    prefs.edit().putString("source", source).apply()
-                } else catalog = api.call("/api/plugins-market/search?kw=${enc(keyword)}").optJSONArray("plugins").objects()
-                    .map { CatalogPlugin(it.optString("name"), it.optString("url"), it.optString("desc")) }
-                info = "找到 ${catalog.size} 个插件"
-            } }, enabled = !busy) { Text("搜索市场") }
+            TextButton({ catalogRefresh++ }, enabled = !catalogLoading) { Text("刷新市场") }
+            if (catalogLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            catalogError?.let { ErrorNotice(it) }
             if (info.isNotBlank()) Text(info, style = MaterialTheme.typography.bodySmall)
         }
-        catalog.forEach { plugin ->
+        }
+        items(catalog.filter { "${it.name} ${it.description}".contains(keyword, true) }.distinctBy { it.url }, key = { it.url }) { plugin ->
             Panel {
-                Text(plugin.name, style = MaterialTheme.typography.titleMedium)
+                TextButton({ run("读取插件说明") {
+                    readme = if (api == null) PluginCatalog.readme(plugin.url) else api.call("/api/plugins-market/readme?name=${enc(plugin.name)}&url=${enc(plugin.url)}").let { it.optString("markdown").ifBlank { it.optString("content") }.ifBlank { it.optString("readme") } }
+                } }, enabled = !busy) { Text(plugin.name, style = MaterialTheme.typography.titleMedium) }
                 Text(plugin.description, style = MaterialTheme.typography.bodySmall)
                 Text(plugin.url, style = MaterialTheme.typography.labelSmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = {
                         url = plugin.url
                         name = plugin.url.trimEnd('/').substringAfterLast('/').removeSuffix(".git")
+                        installDialog = plugin.url
                     }) { Text("选择安装") }
-                    if (api != null) TextButton(onClick = { run("读取插件说明") {
-                        val result = api.call("/api/plugins-market/readme?name=${enc(plugin.name)}&url=${enc(plugin.url)}")
-                        readme = result.optString("markdown").ifBlank { result.optString("content") }.ifBlank { result.optString("readme") }.ifBlank { "仓库未提供可读说明" }
+                    TextButton(onClick = { run("读取插件说明") {
+                        readme = if (api == null) PluginCatalog.readme(plugin.url) else api.call("/api/plugins-market/readme?name=${enc(plugin.name)}&url=${enc(plugin.url)}").let { it.optString("markdown").ifBlank { it.optString("content") }.ifBlank { it.optString("readme") } }
                     } }, enabled = !busy) { Text("说明") }
                 }
             }
         }
-        Panel {
+        item { Panel {
             SectionHeading("从仓库安装", if (api == null) "安装到本机 plugins；运行时会执行插件代码" else "交给服务端插件管理器")
             OutlinedTextField(url, { value ->
                 val address = value.toHttpUrlOrNull()
@@ -320,19 +339,31 @@ private fun PluginManagement(local: LocalManagement, api: PanelApi?, revision: I
                     else { api.call("/api/plugins-market/install", JSONObject().put("url", selectedUrl)); tasks = api.call("/api/plugins-market/tasks").optJSONArray("tasks") }
                 }
             }, enabled = !busy && url.isNotBlank() && (api != null || name.isNotBlank())) { Text("安装所选仓库") }
-        }
-        tasks.objects().takeLast(10).forEach { task -> Panel {
+        } }
+        items(tasks.objects().takeLast(10)) { task -> Panel {
             Text(task.optString("title"), style = MaterialTheme.typography.titleSmall)
             Text("${task.optString("status")} · ${task.optString("step")} · ${task.optInt("percent")}%")
             task.optString("error").takeIf(String::isNotBlank)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         } }
-        } } }
+        }
     }
-    readme?.let { TextDocumentDialog("插件说明", it) { readme = null } }
+    readme?.let { content -> ManagementDocument("插件说明", { readme = null }) { MarkdownDocument(content) } }
+    installDialog?.let { selected -> PluginInstallDialog(selected, api == null, busy, { installDialog = null }) { address, folder, ref, replace, credentials, proxy ->
+        installDialog = null
+        confirm("安装插件 $folder？\n$address\n${if (api == null) "本机安装需要先安装运行环境，并停止框架和终端；安装不需要启动框架。" else "由服务端安装并显示任务进度。"}") {
+            if (api == null) info = local.installPlugin(address, folder, ref, replace, credentials, proxy)
+            else {
+                api.call("/api/plugins-market/install", JSONObject().put("url", address).put("ref", ref))
+                tasks = api.call("/api/plugins-market/tasks").optJSONArray("tasks")
+            }
+        }
+    } }
 }
 
 @Composable
 private fun DatabaseManagement(local: LocalManagement, api: PanelApi?, revision: Int, busy: Boolean, run: Operation, confirm: Operation) {
+    val dbContext = LocalContext.current
+    val localRedis = remember { PanelApi.local(dbContext) }
     var files by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var path by remember { mutableStateOf("") }
     var tables by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -353,21 +384,21 @@ private fun DatabaseManagement(local: LocalManagement, api: PanelApi?, revision:
         table = selected; offset = start
     }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (api != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(!redis, { redis = false }, { Text("SQLite") })
             FilterChip(redis, { redis = true }, { Text("Redis") })
         }
-        if (redis && api != null) RedisManagement(api, busy, run, confirm)
+        if (redis) RedisManagement(api ?: localRedis, busy, run, confirm)
         else {
             Panel {
                 SectionHeading("SQLite 数据库", if (api == null) "本机写入前会保存数据库备份" else "写入由服务端权限控制")
                 if (files.isEmpty()) Text("未发现 .db / .sqlite / .sqlite3 文件")
-                files.forEach { (name, value) ->
-                    TextButton(onClick = { run("读取数据表") {
+                FileTreePicker(files, path, busy) { value ->
+                    run("读取数据表") {
                         path = value; page = null; table = ""; offset = 0
                         tables = if (api == null) local.tables(value) else api.call("/api/db/sqlite/tables?path=${enc(value)}")
                             .optJSONArray("tables").objects().map { it.optString("name") }
-                    } }, enabled = !busy) { Text(name) }
+                    }
                 }
                 if (path.isNotBlank()) Text(path, style = MaterialTheme.typography.labelSmall)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -375,6 +406,7 @@ private fun DatabaseManagement(local: LocalManagement, api: PanelApi?, revision:
                 }
             }
             if (api == null && path.isNotBlank()) DatabaseTools(local, path, table, page, busy, run, confirm) { page = it }
+            if (api != null && path.isNotBlank()) RemoteDatabaseTools(api, path, table, page, busy, run, confirm)
             page?.let { data ->
                 Panel {
                     Text("$table · ${data.total} 行 · 从第 ${offset + 1} 行起")
@@ -458,6 +490,7 @@ private fun VersionManagement(local: LocalManagement, api: PanelApi?, revision: 
     var browser by remember { mutableStateOf<VersionEntry?>(null) }
     var checkout by remember { mutableStateOf<VersionEntry?>(null) }
     var ref by remember { mutableStateOf("") }
+    var selectedRepos by remember { mutableStateOf<Set<String>>(emptySet()) }
     LaunchedEffect(revision) { run("读取版本") {
         repos = if (api == null) local.versions() else api.call("/api/git/repos").optJSONArray("repos").objects().map {
             VersionEntry(it.optString("id"), it.optString("name"), it.optString("branch"),
@@ -467,7 +500,28 @@ private fun VersionManagement(local: LocalManagement, api: PanelApi?, revision: 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(if (api == null) "框架跟随 release 分支。普通更新保留跟踪文件修改并在冲突时停止；更新前提交会保存为回退点。"
             else "通过 icqq-web 管理服务端框架及插件版本。更新采用非强制模式。")
+        Row(Modifier.horizontalScroll(rememberScrollState())) {
+            TextButton({ selectedRepos = if (selectedRepos.size == repos.size) emptySet() else repos.map { it.id }.toSet() }, enabled = !busy) { Text("全选 / 取消") }
+            TextButton({
+                val chosen = selectedRepos.toList()
+                run("拉取所选仓库引用") {
+                    if (api == null) chosen.forEach { detail = local.gitDetails(it, true) }
+                    else detail = api.call("/api/git/fetch", JSONObject().put("ids", JSONArray(chosen))).toString(2)
+                }
+            }, enabled = !busy && selectedRepos.isNotEmpty()) { Text("检查远程更新") }
+            TextButton({
+                val chosen = selectedRepos.toList()
+                confirm("批量更新所选 ${chosen.size} 个仓库？本地修改冲突时停止，不强制覆盖。") {
+                    if (api == null) chosen.forEach { detail = local.changeVersion(it, false) }
+                    else detail = api.call("/api/git/batch-update", JSONObject().put("ids", JSONArray(chosen)).put("force", false)).toString(2)
+                }
+            }, enabled = !busy && selectedRepos.isNotEmpty()) { Text("批量更新 ${selectedRepos.size}") }
+        }
         repos.forEach { repo -> Panel {
+            Row {
+                Checkbox(repo.id in selectedRepos, { selectedRepos = if (repo.id in selectedRepos) selectedRepos - repo.id else selectedRepos + repo.id }, enabled = !busy)
+                Text("选择 ${repo.name}", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 12.dp))
+            }
             SectionHeading(repo.name, "${repo.branch} · ${repo.revision}")
             if (repo.dirty) Text("有跟踪文件修改，更新前请先处理", color = MaterialTheme.colorScheme.error)
             TextButton(onClick = { browser = repo }, enabled = !busy) { Text("历史版本 · 分支 · 标签 · 修改差异") }

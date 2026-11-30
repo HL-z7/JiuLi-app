@@ -1,0 +1,20 @@
+JiuLi Android
+Copyright 2026 HL-z7 and JiuLi App contributors
+
+This product includes software and design references developed by third
+parties. Their use does not change the license of the original JiuLi Android
+source code, and the Apache License 2.0 does not relicense bundled or downloaded
+third-party components.
+
+Portions of the native process and PTY support are adapted from
+astrbot-for-android by JunWan666 and contributors, licensed under the MIT
+License. The applicable copyright and license text is retained in
+native/LICENSE-AstrBot.
+
+The APK contains separately licensed runtime components, including PRoot and
+libtalloc. Their source, version, provenance, license text and redistribution
+conditions are documented in THIRD_PARTY_NOTICES.md, runtime/sources.lock.json,
+and native/LICENSE-*.
+
+Additional acknowledgements and license boundaries are documented in README.md
+and THIRD_PARTY_NOTICES.md.

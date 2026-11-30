@@ -23,22 +23,23 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun AiSettingsDialog(initial: AiSettings, agent: AiAgent, dismiss: () -> Unit) {
+internal fun AiSettingsDialog(initial: AiSettings, agent: AiAgent, dismiss: () -> Unit, editing: AiProvider? = null) {
     var settings by remember { mutableStateOf(initial) }
     var section by remember { mutableIntStateOf(0) }
-    var label by remember { mutableStateOf("") }
-    var providerId by remember { mutableStateOf<String?>(null) }
-    var models by remember { mutableStateOf<List<String>>(emptyList()) }
+    var label by remember { mutableStateOf(editing?.label.orEmpty()) }
+    var providerId by remember { mutableStateOf(editing?.id) }
+    var models by remember { mutableStateOf(editing?.models.orEmpty()) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var fullPermission by remember { mutableStateOf(false) }
-    var saveAsProvider by remember { mutableStateOf(false) }
+    var saveAsProvider by remember { mutableStateOf(true) }
     var presetMenu by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val agentState by agent.state.collectAsStateWithLifecycle()
     val archive = agentState.archive
     Dialog(dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        DialogSystemBars()
+        Surface(Modifier.fillMaxSize().then(entranceMotion("assistant-settings", panel = true)), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.safeDrawingPadding().imePadding()) {
                 WorkspaceHeader("助手设置", "模型渠道、工具权限与回复体验") { IconButton(dismiss) { Icon(Icons.Rounded.Close, "关闭 AI 设置") } }
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -93,8 +94,8 @@ internal fun AiSettingsDialog(initial: AiSettings, agent: AiAgent, dismiss: () -
                             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 AiAuth.entries.forEach { auth -> FilterChip(settings.auth == auth, { settings = settings.copy(auth = auth) }, { Text(auth.label) }) }
                             }
-                            OutlinedTextField(settings.endpoint, { settings = settings.copy(endpoint = it) }, Modifier.fillMaxWidth(), label = { Text("API 地址") }, singleLine = true, placeholder = { Text("https://接口地址/v1") })
-                            OutlinedTextField(settings.key, { settings = settings.copy(key = it) }, Modifier.fillMaxWidth(), label = { Text("API 密钥（加密保存）") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
+                            OutlinedTextField(settings.endpoint, { settings = settings.copy(endpoint = it); models = emptyList() }, Modifier.fillMaxWidth(), label = { Text("API 地址") }, singleLine = true, placeholder = { Text("https://接口地址/v1") })
+                            OutlinedTextField(settings.key, { settings = settings.copy(key = it); models = emptyList() }, Modifier.fillMaxWidth(), label = { Text("API 密钥（加密保存）") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
                             OutlinedTextField(settings.model, { settings = settings.copy(model = it) }, Modifier.fillMaxWidth(), label = { Text("模型 ID") }, singleLine = true)
                             OutlinedButton(onClick = { scope.launch {
                                 busy = true; message = null
@@ -143,6 +144,9 @@ internal fun AiSettingsDialog(initial: AiSettings, agent: AiAgent, dismiss: () -
                         }
                     }
                     if (section == 2) Panel {
+                        Text("思考强度", style = MaterialTheme.typography.titleSmall)
+                        ReasoningChoices(settings.reasoning) { settings = settings.copy(reasoning = it) }
+                        Text("跟随模型不会额外发送思考参数；第三方服务不支持时请保持默认。", style = MaterialTheme.typography.bodySmall)
                         AiSettingsSwitch("流式回复", settings.streaming) { settings = settings.copy(streaming = it) }
                         NumberSetting("回复字号", settings.responseFontSize, 12..24) { settings = settings.copy(responseFontSize = it) }
                         NumberSetting("最大输出 Token", settings.maxOutputTokens, 256..65_536) { settings = settings.copy(maxOutputTokens = it) }
@@ -156,7 +160,7 @@ internal fun AiSettingsDialog(initial: AiSettings, agent: AiAgent, dismiss: () -
                         busy = true; message = null
                         try {
                             if (settings.model.isBlank()) settings = settings.copy(model = suggestChatModel(agent.models(settings)))
-                            if (saveAsProvider) agent.saveProvider(label, settings, providerId) else agent.configure(settings)
+                            if (saveAsProvider) agent.saveProvider(label, settings, providerId, models) else agent.configure(settings)
                             dismiss()
                         } catch (cancelled: CancellationException) { throw cancelled }
                         catch (failure: Exception) { message = failure.message }

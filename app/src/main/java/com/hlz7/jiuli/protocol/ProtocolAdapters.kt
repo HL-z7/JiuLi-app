@@ -287,7 +287,18 @@ class OneBotV11Adapter : BaseProtocolAdapter() {
 
     override suspend fun action(action: String, session: ChatSession?, params: JSONObject): Result<JSONObject> {
         val cfg = config ?: return Result.failure(IllegalStateException("尚未连接协议端"))
-        val names = mapOf("forward" to "get_forward_msg", "recall" to "delete_msg", "poke" to "send_poke",
+        if (action == "uploadFile") {
+            if (session == null) return Result.failure(IllegalStateException("请先选择会话"))
+            val method = if (session.isGroup) "upload_group_file" else "upload_private_file"
+            val body = JSONObject(params.toString()).put(if (session.isGroup) "group_id" else "user_id", session.id.substringAfter(':').toLong())
+            return httpJson("${cfg.baseUrl.trimEnd('/')}/$method", cfg.accessToken, body).mapCatching {
+                check(it.optInt("retcode") == 0 && it.optString("status") !in setOf("failed", "error")) {
+                    it.optString("message").ifBlank { "协议端不支持本机文件上传扩展" }
+                }
+                it.optJSONObject("data") ?: JSONObject().put("ok", true)
+            }
+        }
+        val names = mapOf("forward" to "get_forward_msg", "longMessage" to "get_forward_msg", "recall" to "delete_msg", "poke" to "send_poke",
             "members" to "get_group_member_list", "groupInfo" to "get_group_info", "account" to "get_login_info",
             "status" to "get_status", "version" to "get_version_info", "message" to "get_msg",
             "image" to "get_image", "record" to "get_record", "groupFile" to "get_group_file_url",
@@ -303,7 +314,7 @@ class OneBotV11Adapter : BaseProtocolAdapter() {
                 "muteMember", "muteAll", "setCard", "setAdmin", "kick", "quit", "groupFiles", "folderFiles", "memberInfo"))
             body.put("group_id", session.id.substringAfter(':').toLong())
         if (action == "poke" && session?.isGroup != true) body.put("user_id", session?.id?.substringAfter(':')?.toLong())
-        if (action == "forward" && !body.has("message_id")) body.put("message_id", body.optString("id"))
+        if (action in setOf("forward", "longMessage") && !body.has("message_id")) body.put("message_id", body.optString("id"))
         return httpJson("${cfg.baseUrl.trimEnd('/')}/$endpoint", cfg.accessToken, body).mapCatching { response ->
             check(response.optString("status", "ok") !in setOf("failed", "error") && response.optInt("retcode") == 0) {
                 response.optString("message").ifBlank { "协议端不支持此能力或权限不足（${response.optInt("retcode")}）" }
@@ -476,7 +487,9 @@ class IcqqWebAdapter : BaseProtocolAdapter() {
             }
         }
         val endpoint = when (action) {
-            "forward" -> "/api/bot/$selfId/forward/$id"
+            "forward" -> "/api/bot/$selfId/forward/$id" + params.optString("fileName").takeIf(String::isNotBlank)
+                ?.let { "?fileName=${URLEncoder.encode(it, "UTF-8")}" }.orEmpty()
+            "longMessage" -> "/api/bot/$selfId/long-msg/$id"
             "recall" -> "/api/bot/$selfId/$chat/$target/recall"
             "poke" -> "/api/bot/$selfId/$chat/$target/poke"
             "members" -> "/api/bot/$selfId/group/$target/members"
@@ -485,6 +498,7 @@ class IcqqWebAdapter : BaseProtocolAdapter() {
             "status" -> "/api/system-info"
             "profile" -> "/api/bot/$selfId/profile?userId=${URLEncoder.encode(params.optString("user_id"), "UTF-8")}"
             "groupRequests" -> "/api/group/join-requests?selfId=$selfId"
+            "muteList" -> "/api/group/mute-list?selfId=$selfId&groupId=$target"
             "groupFiles", "folderFiles" -> "/api/group/files?selfId=$selfId&groupId=$target&folderId=${URLEncoder.encode(params.optString("folder_id"), "UTF-8")}"
             "groupFile" -> "/api/group/file-url?selfId=$selfId&groupId=$target&folderId=${URLEncoder.encode(params.optString("folder_id"), "UTF-8")}&fileId=${URLEncoder.encode(params.optString("file_id"), "UTF-8")}"
             "record", "video", "file" -> {

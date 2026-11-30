@@ -207,7 +207,7 @@ class AiTools(private val app: Context, private val protocols: ProtocolControlle
             AiToolSpec("backup_database", "备份数据库", "创建数据库恢复副本", """{"path":{"type":"string"}}""", listOf("path"), true),
             AiToolSpec("appearance", "读取外观配置", "读取App主题、配色、玻璃和字号，不含凭据"),
             AiToolSpec("set_appearance", "调整外观配置", "修改App主题、配色、玻璃和字号，是否确认由权限策略决定", """{"theme":{"type":"string","enum":["system","light","dark"]},"design":{"type":"string","enum":["glass","warm"]},"accent":{"type":"string"},"glassOpacity":{"type":"number","minimum":0.25,"maximum":0.9},"blurRadius":{"type":"number","minimum":0,"maximum":32},"reduceMotion":{"type":"boolean"},"chatFontSize":{"type":"integer","minimum":12,"maximum":20}}""", changes = true),
-            AiToolSpec("open_page", "打开功能页面", "本次回复结束后打开App配置或管理页面，不能更改配置", """{"page":{"type":"string","enum":["home","messages","environment","files","settings","plugins","database","versions","accounts","assistant","ai_settings"]}}""", listOf("page")),
+            AiToolSpec("open_page", "打开功能页面", "本次回复结束后打开App配置或管理页面，不能更改配置", """{"page":{"type":"string","enum":["home","messages","environment","files","settings","plugins","database","versions","accounts","plugin_config","sandbox","assistant","ai_settings"]}}""", listOf("page")),
             AiToolSpec("knowledge", "搜索知识树", "查询 App 配置入口、框架和插件排障知识；空 query 返回完整目录", """{"query":{"type":"string"}}"""),
             AiToolSpec("runtime_status", "读取运行状态", "读取本机状态、最近120行脱敏日志和协议类型，不含密钥"),
             AiToolSpec("list_files", "浏览工作区", "只浏览当前工作区的相对目录，最多300项", """{"path":{"type":"string"}}"""),

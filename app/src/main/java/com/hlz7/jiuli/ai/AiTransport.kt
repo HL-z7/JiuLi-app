@@ -19,12 +19,14 @@ class AiTransport(private val http: OkHttpClient = OkHttpClient.Builder().follow
         JSONObject(source.readUtf8()).getJSONArray("data").objects().map { it.getString("id") }.distinct().sorted().take(1000)
     }
     suspend fun complete(settings: AiSettings, messages: JSONArray, tools: JSONArray,
-        onThinking: (String) -> Unit = {}, onText: (String) -> Unit): JSONObject =
-        exchange(settings, AiWire.request(settings, messages, tools)) { response ->
+        onThinking: (String) -> Unit = {}, onText: (String) -> Unit): JSONObject {
+        val started = System.nanoTime()
+        return exchange(settings, AiWire.request(settings, messages, tools)) { response ->
             val source = response.body?.source() ?: error("接口返回空响应")
             if (!settings.streaming || response.header("Content-Type").orEmpty().contains("application/json")) {
                 require(!source.request(2_000_001)) { "AI 回复超过2MB" }
                 AiWire.response(settings.api, JSONObject(source.readUtf8())).also {
+                    it.put("_durationMs", (System.nanoTime() - started) / 1_000_000)
                     it.put("_provider_profile", settings.connectionIdentity); onText(it.text("content")); onThinking(it.text("_thinking"))
                 }
             } else {
@@ -45,8 +47,10 @@ class AiTransport(private val http: OkHttpClient = OkHttpClient.Builder().follow
                     if (stream.done) break
                 }
                 consume(); stream.finish().put("_provider_profile", settings.connectionIdentity)
+                    .put("_durationMs", (System.nanoTime() - started) / 1_000_000)
             }
         }
+    }
     private suspend fun <T> exchange(settings: AiSettings, body: JSONObject?, models: Boolean = false,
         parse: suspend (okhttp3.Response) -> T): T = withContext(Dispatchers.IO) {
         settings.validateKey()
@@ -61,7 +65,7 @@ class AiTransport(private val http: OkHttpClient = OkHttpClient.Builder().follow
         settings.customHeaders().forEach { (name, value) -> builder.header(name, value) }
         if (body != null) builder.post(body.toString().toRequestBody("application/json".toMediaType()))
         val call = http.newCall(builder.build())
-        val watcher = launch { try { awaitCancellation() } finally { call.cancel() } }
+        val watcher = launch(start = CoroutineStart.UNDISPATCHED) { try { awaitCancellation() } finally { call.cancel() } }
         try {
             call.execute().use { response ->
                 if (!response.isSuccessful) {

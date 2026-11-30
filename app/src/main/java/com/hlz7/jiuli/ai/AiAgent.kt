@@ -20,7 +20,8 @@ data class AiQuestion(val text: String, val options: List<String>, val response:
 data class AiUiState(val archive: AiArchive = AiArchive(), val loading: Boolean = true, val busy: Boolean = false,
     val inProgress: String = "",
     val live: String = "", val status: String = "", val error: String? = null, val approval: AiApproval? = null, val route: String? = null,
-    val thinking: String = "", val round: Int = 0, val question: AiQuestion? = null)
+    val thinking: String = "", val round: Int = 0, val question: AiQuestion? = null,
+    val contextSession: String = "", val contextPreview: String = "")
 
 /** Own scope/storage, independent of RuntimeService and protocol lifecycles. */
 class AiAgent internal constructor(context: Context, protocols: ProtocolController, storageName: String = "state.enc") {
@@ -46,19 +47,29 @@ class AiAgent internal constructor(context: Context, protocols: ProtocolControll
         scope.launch { try { persist() } catch (failure: Exception) { mutable.update { it.copy(error = failure.message) } } }
     }
     fun configure(settings: AiSettings) { settings.validate(); change { it.copy(settings = settings) } }
-    fun saveProvider(label: String, settings: AiSettings, id: String? = null) {
+    fun saveProvider(label: String, settings: AiSettings, id: String? = null, models: List<String> = emptyList()) {
         settings.validate()
         change { archive ->
-            val provider = AiProvider(id ?: java.util.UUID.randomUUID().toString(), label.trim().ifBlank { settings.model }.take(80), settings)
-            archive.copy(settings = settings, providers = archive.providers.filterNot { it.id == provider.id } + provider)
+            val provider = AiProvider(id ?: java.util.UUID.randomUUID().toString(), label.trim().ifBlank { settings.model }.take(80), settings,
+                models.ifEmpty { archive.providers.firstOrNull { it.id == id }?.models.orEmpty() })
+            archive.copy(settings = settings, providers = archive.providers.filterNot { it.id == provider.id } + provider, activeProvider = provider.id)
         }
     }
     fun useProvider(id: String) = change { archive ->
         val saved = archive.providers.first { it.id == id }.settings
         archive.copy(settings = archive.settings.copy(endpoint = saved.endpoint, key = saved.key, api = saved.api, model = saved.model,
-            streaming = saved.streaming, maxOutputTokens = saved.maxOutputTokens, headers = saved.headers, allowLanHttp = saved.allowLanHttp, auth = saved.auth))
+            streaming = saved.streaming, maxOutputTokens = saved.maxOutputTokens, headers = saved.headers, allowLanHttp = saved.allowLanHttp, auth = saved.auth,
+            reasoning = saved.reasoning), activeProvider = id)
     }
-    fun removeProvider(id: String) = change { it.copy(providers = it.providers.filterNot { item -> item.id == id }) }
+    fun removeProvider(id: String) = change { it.copy(providers = it.providers.filterNot { item -> item.id == id },
+        activeProvider = it.activeProvider.takeUnless { selected -> selected == id }.orEmpty()) }
+    fun quickModel(model: String, reasoning: AiReasoning) = change { archive ->
+        require(model.isNotBlank() && model.length <= 200) { "请输入模型 ID" }
+        archive.copy(settings = archive.settings.copy(model = model, reasoning = reasoning))
+    }
+    fun rememberModels(values: List<String>) = change { archive ->
+        archive.copy(providers = archive.providers.map { if (it.id == archive.activeProvider) it.copy(models = values.take(1000)) else it })
+    }
     suspend fun models(settings: AiSettings) = transport.models(settings)
     fun select(id: String) = change { archive -> require(archive.sessions.any { it.id == id }); archive.copy(selected = id) }
     fun newSession(workspace: String) = change { archive ->
@@ -140,9 +151,23 @@ class AiAgent internal constructor(context: Context, protocols: ProtocolControll
                     val request = JSONArray().put(JSONObject().put("role", "system").put("content", system))
                     val bounded = AiHistory.bounded(messages, archive.settings.contextCharacters)
                     for (i in 0 until bounded.length()) request.put(bounded.getJSONObject(i))
+                    val preview = JSONArray().apply {
+                        request.objects().forEach { item ->
+                            put(JSONObject().put("role", item.optString("role"))
+                                .put("content", LogRedactor.clean(item.text("content")))
+                                .apply { item.optJSONArray("tool_calls")?.let { put("tool_calls", it) } })
+                        }
+                    }
+                    var visibleContext = JSONObject().put("model", archive.settings.model).put("reasoning", archive.settings.reasoning.name)
+                        .put("messages", preview).put("tools", AiTools.schema(permission)).toString(2)
+                    (listOf(archive.settings.key) + archive.settings.customHeaders().values).filter(String::isNotBlank).forEach { secret ->
+                        visibleContext = visibleContext.replace(secret, "[已隐藏]")
+                    }
+                    mutable.update { it.copy(contextSession = session.id, contextPreview = visibleContext) }
                     val response = transport.complete(archive.settings, request, AiTools.schema(permission),
                         onThinking = { thought -> mutable.update { it.copy(thinking = thought) } }) { text -> mutable.update { it.copy(live = text) } }
                     response.put("role", "assistant")
+                    response.put("_contextCharacters", request.toString().length)
                     val calls = response.optJSONArray("tool_calls") ?: JSONArray()
                     require(calls.length() <= 1024) { "接口返回的单轮工具调用数据过大" }
                     if (calls.length() > 0) {
@@ -205,7 +230,7 @@ class AiAgent internal constructor(context: Context, protocols: ProtocolControll
                                 }.toString()
                             } else if (name == "open_page") {
                                 val route = args.getString("page")
-                                require(route in listOf("home", "messages", "environment", "files", "settings", "plugins", "database", "versions", "accounts", "assistant", "ai_settings"))
+                                require(route in listOf("home", "messages", "environment", "files", "settings", "plugins", "database", "versions", "accounts", "plugin_config", "sandbox", "assistant", "ai_settings"))
                                 mutable.update { it.copy(route = route) }; "已请求打开 $route"
                             } else tools.execute(workspace, name, args)
                         } catch (cancelled: CancellationException) { throw cancelled }

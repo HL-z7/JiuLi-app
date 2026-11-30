@@ -10,6 +10,9 @@ enum class AiApi(val label: String, val path: String) {
     CHAT("Chat Completions", "chat/completions"), RESPONSES("Responses 原生", "responses"), ANTHROPIC("Anthropic Messages", "messages")
 }
 enum class AiAuth(val label: String) { AUTO("按格式默认"), BEARER("Bearer"), API_KEY("x-api-key"), NONE("无鉴权") }
+enum class AiReasoning(val label: String, val wire: String) {
+    DEFAULT("跟随模型", ""), NONE("关闭", "none"), LOW("低", "low"), MEDIUM("中", "medium"), HIGH("高", "high")
+}
 
 enum class AiPermission(val label: String, val description: String) {
     READ_ONLY("只读诊断", "只读取状态、文件和资料，不修改内容或执行命令"),
@@ -57,6 +60,7 @@ data class AiSettings(
     val api: AiApi = AiApi.CHAT, val permission: AiPermission = AiPermission.CONFIRM,
     val maxOutputTokens: Int = 8192, val headers: String = "{}", val repeatedErrorLimit: Int = 3,
     val contextCharacters: Int = 96_000, val responseFontSize: Int = 15, val auth: AiAuth = AiAuth.AUTO,
+    val reasoning: AiReasoning = AiReasoning.DEFAULT,
 ) {
     override fun toString() = "AiSettings(model=$model, credentials=hidden)"
     internal val connectionIdentity: String get() = java.security.MessageDigest.getInstance("SHA-256")
@@ -105,6 +109,7 @@ data class AiSettings(
         .put("rounds", rounds).put("instructions", instructions).put("api", api.name).put("permission", permission.name)
         .put("maxOutputTokens", maxOutputTokens).put("headers", headers).put("repeatedErrorLimit", repeatedErrorLimit)
         .put("contextCharacters", contextCharacters).put("responseFontSize", responseFontSize).put("unlimitedSupported", true).put("auth", auth.name)
+        .put("reasoning", reasoning.name)
     companion object {
         fun read(o: JSONObject) = AiSettings(o.optString("endpoint"), o.optString("key"), o.optString("model"),
             o.optBoolean("streaming", true), o.optBoolean("tools", true), o.optBoolean("allowLanHttp"),
@@ -114,13 +119,16 @@ data class AiSettings(
             o.optInt("maxOutputTokens", 8192).coerceIn(256, 65_536), o.optString("headers", "{}"),
             o.optInt("repeatedErrorLimit", 3).coerceIn(0, 20), o.optInt("contextCharacters", 96_000).coerceIn(16_000, 500_000),
             o.optInt("responseFontSize", 15).coerceIn(12, 24),
-            runCatching { AiAuth.valueOf(o.optString("auth", "AUTO")) }.getOrDefault(AiAuth.AUTO))
+            runCatching { AiAuth.valueOf(o.optString("auth", "AUTO")) }.getOrDefault(AiAuth.AUTO),
+            runCatching { AiReasoning.valueOf(o.optString("reasoning", "DEFAULT")) }.getOrDefault(AiReasoning.DEFAULT))
     }
 }
 
-data class AiProvider(val id: String = UUID.randomUUID().toString(), val label: String, val settings: AiSettings) {
-    fun json() = JSONObject().put("id", id).put("label", label).put("settings", settings.json())
-    companion object { fun read(value: JSONObject) = AiProvider(value.getString("id"), value.getString("label"), AiSettings.read(value.getJSONObject("settings"))) }
+data class AiProvider(val id: String = UUID.randomUUID().toString(), val label: String, val settings: AiSettings,
+    val models: List<String> = emptyList()) {
+    fun json() = JSONObject().put("id", id).put("label", label).put("settings", settings.json()).put("models", JSONArray(models))
+    companion object { fun read(value: JSONObject) = AiProvider(value.getString("id"), value.getString("label"),
+        AiSettings.read(value.getJSONObject("settings")), value.optJSONArray("models")?.let { list -> (0 until list.length()).map { list.getString(it) } }.orEmpty()) }
 }
 
 data class AiWorkspace(val id: String = UUID.randomUUID().toString(), val name: String, val tree: String = "",

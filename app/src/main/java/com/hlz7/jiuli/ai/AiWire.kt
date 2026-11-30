@@ -16,6 +16,8 @@ object AiWire {
                     })
                 } }).put(if (settings.endpoint.contains("api.openai.com") || settings.model.startsWith("gpt-5") || settings.model.matches(Regex("^o[134].*"))) "max_completion_tokens" else "max_tokens", settings.maxOutputTokens)
                 if (settings.tools && tools.length() > 0) body.put("tools", tools).put("tool_choice", "auto")
+                if (settings.streaming) body.put("stream_options", JSONObject().put("include_usage", true))
+                if (settings.reasoning != AiReasoning.DEFAULT) body.put("reasoning_effort", settings.reasoning.wire)
             }
             AiApi.RESPONSES -> {
                 val input = JSONArray()
@@ -42,6 +44,7 @@ object AiWire {
                 if (settings.tools && tools.length() > 0) body.put("tools", JSONArray().apply {
                     tools.objects().forEach { put(JSONObject(it.getJSONObject("function").toString()).put("type", "function")) }
                 }).put("tool_choice", "auto")
+                if (settings.reasoning != AiReasoning.DEFAULT) body.put("reasoning", JSONObject().put("effort", settings.reasoning.wire).put("summary", "auto"))
             }
             AiApi.ANTHROPIC -> {
                 val system = history.objects().filter { it.optString("role") in setOf("system", "developer") }.joinToString("\n\n") { it.text("content") }
@@ -72,6 +75,12 @@ object AiWire {
                     }
                 }
                 body.put("system", system).put("messages", messages).put("max_tokens", settings.maxOutputTokens)
+                if (settings.reasoning == AiReasoning.NONE) body.put("thinking", JSONObject().put("type", "disabled"))
+                else if (settings.reasoning != AiReasoning.DEFAULT) {
+                    require(settings.maxOutputTokens > 1024) { "Anthropic 思考需要最大输出 Token 大于1024" }
+                    val budget = when (settings.reasoning) { AiReasoning.LOW -> 1024; AiReasoning.MEDIUM -> 4096; else -> 8192 }
+                    body.put("thinking", JSONObject().put("type", "enabled").put("budget_tokens", budget.coerceAtMost(settings.maxOutputTokens - 1)))
+                }
                 if (settings.tools && tools.length() > 0) body.put("tools", JSONArray().apply {
                     tools.objects().forEach {
                         val fn = it.getJSONObject("function")
@@ -89,7 +98,8 @@ object AiWire {
             require(choice.text("finish_reason") != "length") { "回复达到输出上限，请增加最大输出长度" }
             return choice.getJSONObject("message").apply { put("role", "assistant")
                 if (text("content").isBlank() && text("refusal").isNotBlank()) put("content", text("refusal"))
-                if (!isNull("reasoning_content")) { put("_thinking", getString("reasoning_content")); remove("reasoning_content") } }
+                if (!isNull("reasoning_content")) { put("_thinking", getString("reasoning_content")); remove("reasoning_content") }
+                value.optJSONObject("usage")?.let { put("_usage", AiUsage.normalize(api, it)) } }
         }
         require(value.text("status") !in setOf("failed", "incomplete") && value.text("stop_reason") != "max_tokens") { "回复没有完整结束，请检查输出长度后重试" }
         val blocks = value.optJSONArray(if (api == AiApi.RESPONSES) "output" else "content") ?: JSONArray()
@@ -108,6 +118,7 @@ object AiWire {
             }
         }
         return JSONObject().put("role", "assistant").put("content", text.toString()).put("_provider_items", blocks).put("_provider_api", api.name).apply {
+            value.optJSONObject("usage")?.takeIf { it.length() > 0 }?.let { put("_usage", AiUsage.normalize(api, it)) }
             if (calls.length() > 0) put("tool_calls", calls)
             if (thinking.isNotEmpty()) put("_thinking", thinking.toString())
         }
@@ -130,13 +141,16 @@ internal class AiStream(private val api: AiApi, private val onText: (String) -> 
     private var finalResponse: JSONObject? = null
     private var lastEmit = 0L
     private var stopReason = ""
+    private var usage = JSONObject()
+    private var chatFinished = false
     fun consume(raw: String) {
         if (raw == "[DONE]") { done = true; return }
         val value = JSONObject(raw)
+        value.optJSONObject("usage")?.let { next -> next.keys().forEach { usage.put(it, next.get(it)) } }
         require(!value.has("error") && value.text("type") !in setOf("error", "response.failed", "response.incomplete")) { "模型流式回复失败或没有完整结束" }
         when (api) {
             AiApi.CHAT -> value.optJSONArray("choices")?.optJSONObject(0)?.let { choice ->
-                if (!choice.isNull("finish_reason")) { require(choice.text("finish_reason") != "length") { "回复达到输出上限" }; done = true }
+                if (!choice.isNull("finish_reason")) { require(choice.text("finish_reason") != "length") { "回复达到输出上限" }; chatFinished = true }
                 choice.optJSONObject("delta")?.let { delta ->
                     text.append(delta.text("content")); thinking.append(delta.text("reasoning_content"))
                     delta.optJSONArray("tool_calls")?.objects()?.forEach { part ->
@@ -163,6 +177,7 @@ internal class AiStream(private val api: AiApi, private val onText: (String) -> 
                 "response.completed" -> { finalResponse = value.optJSONObject("response"); done = true }
             }
             AiApi.ANTHROPIC -> when (value.text("type")) {
+                "message_start" -> value.optJSONObject("message")?.optJSONObject("usage")?.let { next -> next.keys().forEach { usage.put(it, next.get(it)) } }
                 "content_block_start" -> { val index = value.getInt("index"); require(index in 0..1023); items[index] = value.getJSONObject("content_block") }
                 "content_block_delta" -> {
                     val index = value.getInt("index"); require(index in 0..1023)
@@ -182,18 +197,20 @@ internal class AiStream(private val api: AiApi, private val onText: (String) -> 
         if (now - lastEmit > 50_000_000L) { emit(); lastEmit = now }
     }
     fun finish(): JSONObject {
-        check(done) { "模型响应中途断开，请重试" }
+        check(done || api == AiApi.CHAT && chatFinished) { "模型响应中途断开，请重试" }
         emit()
         if (api == AiApi.CHAT) return JSONObject().put("role", "assistant").put("content", text.toString()).apply {
             if (calls.isNotEmpty()) put("tool_calls", JSONArray(calls.values.toList()))
             if (thinking.isNotEmpty()) put("_thinking", thinking.toString())
+            if (usage.length() > 0) put("_usage", AiUsage.normalize(api, usage))
         }
         if (finalResponse != null) return AiWire.response(api, finalResponse!!)
         items.forEach { (index, item) -> inputs[index]?.let { input ->
             if (api == AiApi.ANTHROPIC) item.put("input", JSONObject(input.toString()))
             else if (item.text("arguments").isBlank()) item.put("arguments", input.toString())
         } }
-        return AiWire.response(api, JSONObject().put(if (api == AiApi.RESPONSES) "output" else "content", JSONArray(items.values.toList())).put("stop_reason", stopReason))
+        return AiWire.response(api, JSONObject().put(if (api == AiApi.RESPONSES) "output" else "content", JSONArray(items.values.toList()))
+            .put("stop_reason", stopReason).put("usage", usage))
     }
     private fun emit() { onText(text.toString()); onThinking(thinking.toString()) }
 }

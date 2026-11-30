@@ -53,6 +53,7 @@ fun MessagesScreen(state: ProtocolUiState, controller: ProtocolController, onCon
     val scope = rememberCoroutineScope()
     val drafts = rememberSaveableStateHolder()
     val duration = motionDuration(300)
+    val travel = LocalAppearance.current.motion.travel
     DisposableEffect(Unit) { onDispose { onConversationOpen(false) } }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 720.dp
@@ -78,8 +79,8 @@ fun MessagesScreen(state: ProtocolUiState, controller: ProtocolController, onCon
             conversation(openId, Modifier.weight(1f).fillMaxHeight())
         } else AnimatedContent(openId, modifier = Modifier.fillMaxSize(), transitionSpec = {
             val sign = if (targetState != null) 1 else -1
-            (fadeIn(tween(duration)) + slideInHorizontally(tween(duration)) { sign * it / 5 }) togetherWith
-                (fadeOut(tween(duration / 2)) + slideOutHorizontally(tween(duration)) { -sign * it / 7 })
+            (fadeIn(tween(duration)) + slideInHorizontally(tween(duration)) { (sign * it * travel / 5).toInt() }) togetherWith
+                (fadeOut(tween(duration / 2)) + slideOutHorizontally(tween(duration)) { (-sign * it * travel / 7).toInt() })
         }, label = "conversation-navigation") { destination ->
             if (destination != null) conversation(destination, Modifier.fillMaxSize()) else list(Modifier.fillMaxSize())
         }
@@ -179,8 +180,12 @@ private fun SessionList(state: ProtocolUiState, controller: ProtocolController, 
                     action = { FilledTonalButton(onClick = onManage) { Text("管理协议连接") } })
             }
             items(sessions, key = { it.id }) { session ->
-                Surface(modifier = Modifier.combinedClickable(onClick = { focus.clearFocus(); onOpen(session) }, onLongClick = { sessionMenu = session }),
-                    color = if (openId == session.id) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface.copy(alpha = .68f)) {
+                Surface(modifier = Modifier.animateItem(
+                    fadeInSpec = tween(motionDuration(180)), placementSpec = tween(motionDuration(220)))
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .combinedClickable(onClick = { focus.clearFocus(); onOpen(session) }, onLongClick = { sessionMenu = session }),
+                    shape = RoundedCornerShape(18.dp), border = surfaceOutline(if (openId == session.id) .8f else .48f),
+                    color = if (openId == session.id) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface.copy(alpha = .91f)) {
                     Row(Modifier.fillMaxWidth().heightIn(min = if (appearance.compactLists) 68.dp else 84.dp).padding(horizontal = 16.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (appearance.showAvatars) QqAvatar(session.id.substringAfter(':'), session.title, avatarConfig,
@@ -195,10 +200,11 @@ private fun SessionList(state: ProtocolUiState, controller: ProtocolController, 
                             if (appearance.showPreviews) Text(session.lastMessage.take(160).ifBlank { session.id.substringAfter(':') },
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
+                        val unread = options.unread(state.historyProfileKey, session.id)
+                        if (unread > 0) Badge(containerColor = MaterialTheme.colorScheme.error) { Text(if (unread > 99) "99+" else unread.toString()) }
                         if (options.pinned(state.historyProfileKey, session.id)) Icon(Icons.Rounded.PushPin, "已置顶", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
                     }
                 }
-                HorizontalDivider(Modifier.padding(start = if (appearance.showAvatars) 72.dp else 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .35f))
             }
         }
     }

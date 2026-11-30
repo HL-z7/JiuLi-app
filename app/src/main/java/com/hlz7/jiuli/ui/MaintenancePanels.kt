@@ -150,7 +150,7 @@ fun AppUpdatePanel() {
 @Composable
 fun AppUpdateSourcePanel() {
     val context = LocalContext.current
-    val preferences = remember { SourcePreferences(context, "app-update-sources", "HL-z7/JiuLi-app") }
+    val preferences = remember { AppUpdates.preferences(context) }
     var original by remember { mutableStateOf(runCatching { preferences.load() }.getOrDefault(ProtocolSource(repository = "HL-z7/JiuLi-app"))) }
     var repository by remember { mutableStateOf(original.repository) }
     var proxy by remember { mutableStateOf(original.proxy) }
@@ -170,17 +170,17 @@ fun AppUpdateSourcePanel() {
         if (original.token.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(removeKey, { removeKey = it }); Text("移除已保存的更新密钥")
         }
-        Text("代理支持前缀、{url}、{encodedUrl}。密钥加密保存，仅发送给 GitHub API。", style = MaterialTheme.typography.bodySmall)
+        Text("代理支持前缀、{url}、{encodedUrl}。默认代理用于公开附件，私库默认直连。密钥加密保存，仅发送给 GitHub API。", style = MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
                 try {
                     val next = original.copy(repository = repository.trim(), proxy = proxy.trim(),
                         token = if (removeKey) "" else key.ifBlank { original.token })
                     preferences.save(next); original = next; key = ""; removeKey = false
-                    updates.reset(); message = "更新源已保存"
+                    updates.reset(); updates.check(); message = "更新源已保存"
                 } catch (failure: Exception) { message = failure.message }
             }, enabled = !state.busy) { Text("保存更新设置") }
-            TextButton(onClick = { repository = "HL-z7/JiuLi-app"; proxy = ""; message = "已填入默认值，保存后生效" }, enabled = !state.busy) { Text("恢复默认地址") }
+            TextButton(onClick = { repository = "HL-z7/JiuLi-app"; proxy = AppUpdates.DEFAULT_PROXY; message = "已填入默认值，保存后生效" }, enabled = !state.busy) { Text("恢复默认地址") }
         }
         message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
     }

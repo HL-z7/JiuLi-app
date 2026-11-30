@@ -24,11 +24,15 @@ import java.nio.file.Files
 import java.util.concurrent.TimeUnit
 
 /** The existing panel's authenticated API; redirects never carry a panel credential elsewhere. */
-class PanelApi(private val config: ProtocolConfig) {
+class PanelApi private constructor(private val config: ProtocolConfig?, private val local: LocalFrameworkBridge?) {
+    constructor(config: ProtocolConfig) : this(config, null)
+    companion object { fun local(context: Context) = PanelApi(null, LocalFrameworkBridge(context)) }
     private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .callTimeout(90, TimeUnit.SECONDS).build()
 
     suspend fun call(path: String, body: JSONObject? = null): JSONObject = withContext(Dispatchers.IO) {
+        if (local != null) return@withContext local.call(path, body)
+        val config = config ?: error("连接不存在")
         ProtocolSecurity.validate(config)
         require(config.kind == ProtocolKind.ICQQ_WEB && path.startsWith("/api/")) { "请选择 icqq-web 管理连接" }
         val request = Request.Builder().url(config.baseUrl.trimEnd('/') + path)
@@ -113,12 +117,19 @@ class LocalManagement(context: Context) {
     }
 
     suspend fun installPlugin(url: String, name: String, ref: String = "", replaceExisting: Boolean = false,
-                              credentials: PluginGitCredentials? = null): String = withContext(Dispatchers.IO) {
+                              credentials: PluginGitCredentials? = null, proxy: String = ""): String = withContext(Dispatchers.IO) {
+        check(runtime.state.value.installed) { "尚未安装本机运行环境，请先前往环境页完成安装；安装插件无需启动框架。" }
         requireIdle()
         val parsed = URI(url)
         require(parsed.scheme == "https" && !parsed.host.isNullOrBlank() && parsed.userInfo == null &&
             parsed.query == null && parsed.fragment == null) { "仓库须使用不含凭据的 HTTPS 地址" }
         require(name.matches(Regex("[A-Za-z0-9][A-Za-z0-9_.-]{0,79}"))) { "插件目录名只支持字母、数字、点、横线和下划线" }
+        val cloneUrl = if (proxy.isBlank()) url else {
+            val prefix = URI(proxy)
+            require(prefix.scheme == "https" && prefix.host != null && prefix.userInfo == null && prefix.query == null && prefix.fragment == null && parsed.host == "github.com") { "仓库代理须为无凭据HTTPS前缀，且源仓库须为GitHub" }
+            require(credentials == null) { "私库凭据不能通过第三方仓库代理发送，请选择直连" }
+            proxy.trimEnd('/') + "/" + url
+        }
         runtime.withStoppedFiles {
             val target = files.resolve(listOf("plugins", name))
             check(!target.exists() || replaceExisting) {
@@ -131,7 +142,7 @@ class LocalManagement(context: Context) {
             files.resolve(listOf("plugins", staging))
             try {
                 val output = shell("set -e; ${credentials?.script(url).orEmpty()}mkdir -p /root/jiuli/plugins; " +
-                    "git -c credential.helper= -c http.followRedirects=false clone -- ${quote(url)} ${quote(guestTemp)}; " +
+                    "git -c credential.helper= -c http.followRedirects=false clone -- ${quote(cloneUrl)} ${quote(guestTemp)}; " +
                     checkout + "git -C ${quote(guestTemp)} fsck --no-dangling; git -C ${quote(guestTemp)} rev-parse HEAD", 300, credentials?.input(),
                     credentials?.let { secret -> { value: String -> secret.redact(value) } })
                 val archived = finishPluginInstall(name, staging, replaceExisting)
@@ -212,6 +223,20 @@ class LocalManagement(context: Context) {
         result.sortedWith(compareBy<String> { !it.equals("README.md", true) }.thenBy { it })
     }
 
+    suspend fun configurationFiles(): List<String> = withContext(Dispatchers.IO) {
+        val root = files.resolve(emptyList())
+        val found = mutableListOf<String>()
+        fun scan(current: File, depth: Int) {
+            if (depth > 7 || found.size >= 2000 || Files.isSymbolicLink(current.toPath())) return
+            if (current.isDirectory) {
+                if (current.name !in setOf(".git", "node_modules", "logs", "temp")) current.listFiles().orEmpty().forEach { scan(it, depth + 1) }
+            } else if (current.extension.lowercase() in setOf("json", "yaml", "yml", "toml", "ini", "conf") || current.name == ".env")
+                found.add(current.relativeTo(root).invariantSeparatorsPath)
+        }
+        listOf("config", "plugins").forEach { scan(files.resolve(listOf(it)), 0) }
+        found.sorted()
+    }
+
     suspend fun readPluginDocument(name: String, path: String): String = withContext(Dispatchers.IO) {
         require(path in pluginDocuments(name)) { "文档不存在或路径不允许" }
         val document = files.resolve(listOf("plugins", name) + path.split('/'))
@@ -257,6 +282,21 @@ class LocalManagement(context: Context) {
             "printf '\\n=== 本地修改 ===\\n'; git status --short; git diff --stat; git diff --no-ext-diff --unified=2 -- . ':!pnpm-lock.yaml'"
         if (fetch) runtime.withStoppedFiles { shell(script, 120) } else shell(script, 30)
     }
+    suspend fun versionReferences(id: String): List<String> = withContext(Dispatchers.IO) {
+        shell("set -e; cd ${quote(guestPath(id))}; git for-each-ref --sort=-creatordate --count=80 --format='%(refname:short)' refs/heads refs/remotes refs/tags", 30)
+            .lineSequence().map(String::trim).filter(String::isNotBlank).toList()
+    }
+    suspend fun repositoryHistory(id: String, fetch: Boolean = false): JSONObject = withContext(Dispatchers.IO) {
+        if (fetch) runtime.withStoppedFiles { shell("cd ${quote(guestPath(id))}; git fetch --tags origin", 120) }
+        val output = shell("set -e; cd ${quote(guestPath(id))}; git symbolic-ref --short HEAD 2>/dev/null || true; printf '\\036'; git log -60 --date=iso-strict --format='%H%x09%an%x09%ad%x09%s'; printf '\\036'; git status --short; printf '\\036'; git diff --no-ext-diff --stat; git diff --no-ext-diff --unified=2", 40, outputLimit = 128 * 1024)
+        val sections = output.split('\u001e')
+        JSONObject().put("branch", sections.first().trim()).put("tags", JSONArray(versionReferences(id)))
+            .put("status", sections.getOrNull(2).orEmpty()).put("diff", sections.getOrNull(3).orEmpty())
+            .put("logs", JSONArray().apply { sections.getOrNull(1).orEmpty().lineSequence().filter(String::isNotBlank).forEach { line ->
+                val parts = line.split('\t', limit = 4)
+                if (parts.size == 4) put(JSONObject().put("hash", parts[0]).put("author", parts[1]).put("date", parts[2]).put("subject", parts[3]))
+            } })
+    }
 
     suspend fun checkoutVersion(id: String, ref: String): String = withContext(Dispatchers.IO) {
         validateRef(ref)
@@ -267,7 +307,8 @@ class LocalManagement(context: Context) {
             val resolved = shell("cd $path; git rev-parse --verify --end-of-options ${quote("$ref^{commit}")}", 20).trim()
             require(resolved.matches(Regex("[a-f0-9]{40,64}")))
             File(checkpoints, RuntimeFiles.hash(id) + ".txt").writeText(previous)
-            val output = shell("set -e; cd $path; git checkout --detach ${quote(resolved)}", 60)
+            val branch = ref.removePrefix("origin/")
+            val output = shell("set -e; cd $path; if git show-ref --verify --quiet ${quote("refs/heads/$branch")}; then git checkout ${quote(branch)}; elif git show-ref --verify --quiet ${quote("refs/remotes/origin/$branch")}; then git checkout --track ${quote("origin/$branch")}; else git checkout --detach ${quote(resolved)}; fi", 60)
             if (id == "framework") shell("cd /root/jiuli && pnpm install --prod --ignore-scripts", 300)
             "$output\n已切换到 $resolved；原提交已保存为检查点。"
         }
@@ -323,7 +364,7 @@ class LocalManagement(context: Context) {
             if (depth > 12 || result.size >= 500 || Files.isSymbolicLink(file.toPath())) return
             if (file.isDirectory) {
                 if (file.name !in setOf(".git", "node_modules")) file.listFiles().orEmpty().forEach { walk(it, path + it.name, depth + 1) }
-            } else if (file.extension.lowercase() in setOf("db", "sqlite", "sqlite3")) result.add(path.joinToString("/"))
+            } else if (file.extension.lowercase() in setOf("db", "sqlite", "sqlite3", "sq3")) result.add(path.joinToString("/"))
         }
         walk(files.resolve(emptyList()), emptyList(), 0)
         result.sorted()
@@ -509,7 +550,7 @@ class LocalManagement(context: Context) {
 
     private fun database(path: String): File {
         val result = files.resolve(path.split('/'))
-        require(result.isFile && result.extension.lowercase() in setOf("db", "sqlite", "sqlite3")) { "数据库文件无效" }
+        require(result.isFile && result.extension.lowercase() in setOf("db", "sqlite", "sqlite3", "sq3")) { "数据库文件无效" }
         return result
     }
 
@@ -520,7 +561,7 @@ class LocalManagement(context: Context) {
         return "/root/jiuli/plugins/$id"
     }
 
-    private suspend fun shell(script: String, seconds: Long, input: String? = null, redact: ((String) -> String)? = null): String = withContext(Dispatchers.IO) {
+    private suspend fun shell(script: String, seconds: Long, input: String? = null, redact: ((String) -> String)? = null, outputLimit: Int = 8000): String = withContext(Dispatchers.IO) {
         val process = runtime.openShell("export GIT_TERMINAL_PROMPT=0; $script")
         val owner = currentCoroutineContext().job
         // Closing a workbench must also cancel a Git TLS/read operation blocked
@@ -539,7 +580,7 @@ class LocalManagement(context: Context) {
             } }
             owner.ensureActive()
             check(process.waitFor() == 0) { text.toString().takeLast(4000).ifBlank { "命令失败或超时" } }
-            text.toString().takeLast(8000)
+            text.toString().takeLast(outputLimit)
         } catch (failure: java.io.IOException) {
             // Android reports closing a blocked process pipe as IOException.
             // Preserve coroutine cancellation instead of surfacing a spurious IO error.

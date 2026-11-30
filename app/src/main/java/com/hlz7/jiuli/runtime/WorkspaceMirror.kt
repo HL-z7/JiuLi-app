@@ -239,6 +239,7 @@ class WorkspaceMirror(context: Context) {
             if (target == File(localRoot, "plugins") && child.name in app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                     .getStringSet("disabledSharedPlugins", emptySet()).orEmpty()) return@forEach
             val destination = File(target, child.name)
+            if (fileManagerRemoved(destination.relativeTo(localRoot).invariantSeparatorsPath)) return@forEach
             if (child.mime == DocumentsContract.Document.MIME_TYPE_DIR) {
                 importDirectory(tree, child.id, destination, localRoot, stats, depth + 1)
             } else {
@@ -282,6 +283,7 @@ class WorkspaceMirror(context: Context) {
             require(stats.entries < MAX_ENTRIES) { "共享文件夹条目超过限制" }
             validateName(file.name)
             if (file.name in setOf(".git", "node_modules")) return@forEach
+            if (fileManagerRemoved(file.relativeTo(localRoot).invariantSeparatorsPath)) return@forEach
             if (Files.isSymbolicLink(file.toPath())) {
                 stats.progress("跳过符号链接 ${file.name}")
             } else if (file.isDirectory) {
@@ -297,6 +299,9 @@ class WorkspaceMirror(context: Context) {
             }
         }
     }
+
+    private fun fileManagerRemoved(path: String): Boolean = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        .getStringSet("fileManagerRemoved", emptySet()).orEmpty().any { path == it || path.startsWith("$it/") }
 
     private fun replaceLocalFile(root: File, temporary: File, destination: File) {
         ensureSafeParents(root, destination.parentFile ?: root)

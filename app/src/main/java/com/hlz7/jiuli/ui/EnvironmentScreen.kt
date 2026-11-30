@@ -1,5 +1,7 @@
 package com.hlz7.jiuli.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -57,9 +59,10 @@ fun EnvironmentScreen(state: RuntimeState, runtime: RuntimeManager, onInstall: (
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     val overview = rememberLazyListState()
-    val entrance = remember(tab) { Animatable(0f) }
-    val motion = LocalMotionEnabled.current
-    LaunchedEffect(tab, motion) { entrance.animateTo(1f, tween(if (motion) 200 else 0)) }
+    val duration = motionDuration(235)
+    val entrance = remember(tab) { Animatable(if (duration == 0) 1f else 0f) }
+    val travel = LocalAppearance.current.motion.travel
+    LaunchedEffect(tab, duration) { entrance.animateTo(1f, tween(duration)) }
     LaunchedEffect(tab) { if (tab != 0) onFocus(true) }
     androidx.activity.compose.BackHandler(tab != 0) { tab = 0; onFocus(false) }
     Column(Modifier.fillMaxSize()) {
@@ -80,7 +83,7 @@ fun EnvironmentScreen(state: RuntimeState, runtime: RuntimeManager, onInstall: (
         }
         Box(Modifier.weight(1f).fillMaxWidth().graphicsLayer {
             alpha = entrance.value
-            translationY = (1f - entrance.value) * 12.dp.toPx()
+            translationY = (1f - entrance.value) * 12.dp.toPx() * travel
         }) {
             val selected = tab
             if (selected == 0) LazyColumn(Modifier.fillMaxSize(), state = overview, contentPadding = PaddingValues(20.dp, 0.dp, 20.dp, 24.dp + LocalNavigationClearance.current),
@@ -213,12 +216,15 @@ private fun LogConsole(logs: List<String>, onClear: () -> Unit, processRunning: 
     var shareError by remember { mutableStateOf<String?>(null) }
     var fullscreen by remember { mutableStateOf(false) }
     var input by remember { mutableStateOf("") }
-    val defaultSize = LocalAppearance.current.terminalFontSize
-    var fontSize by rememberSaveable { mutableIntStateOf(defaultSize) }
     var wrap by rememberSaveable { mutableStateOf(true) }
     var sent by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val console = remember(context) { ConsolePreferences.get(context) }
+    val consoleStyle by console.style.collectAsStateWithLifecycle()
+    val fontSize = consoleStyle.logSize
+    val darkConsole = consoleStyle.dark
+    var colorDialog by remember { mutableStateOf(false) }
     val list = rememberLazyListState()
     val filtered = remember(logs, query) { logs.filter { it.contains(query, ignoreCase = true) } }
     LaunchedEffect(logs.size, logs.lastOrNull(), query, follow) {
@@ -249,28 +255,30 @@ private fun LogConsole(logs: List<String>, onClear: () -> Unit, processRunning: 
         }
         shareError?.let { ErrorNotice(it) }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { fontSize = (fontSize - 1).coerceAtLeast(8) }) { Text("A−") }
+            TextButton(onClick = { console.logSize(fontSize - 1) }) { Text("A−") }
             Text("$fontSize sp", style = MaterialTheme.typography.labelSmall)
-            TextButton(onClick = { fontSize = (fontSize + 1).coerceAtMost(28) }) { Text("A+") }
-            TextButton(onClick = { fontSize = defaultSize }) { Text("重置") }
+            TextButton(onClick = { console.logSize(fontSize + 1) }) { Text("A+") }
+            TextButton(onClick = { console.logSize(14) }) { Text("重置") }
             FilterChip(wrap, { wrap = !wrap }, { Text("换行") })
+            IconButton({ colorDialog = true }) { Icon(Icons.Rounded.Palette, "自定义日志背景") }
         }
-        Surface(modifier = Modifier.weight(1f).fillMaxWidth(), shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.background.copy(alpha = 1f)) {
+        Surface(modifier = Modifier.weight(1f).fillMaxWidth(), shape = RoundedCornerShape(20.dp), color = consoleStyle.background,
+            border = surfaceOutline()) {
             Column {
                 if (filtered.isEmpty()) Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                    Text(if (logs.isEmpty()) "等待运行日志…" else "没有匹配的日志", color = Color(0xFF9EACC7), fontSize = 12.sp)
+                    Text(if (logs.isEmpty()) "等待运行日志…" else "没有匹配的日志", color = if (darkConsole) Color(0xFFB2C0D8) else Color(0xFF343D4D), fontSize = 12.sp)
                 } else SelectionContainer {
                     LazyColumn(Modifier.fillMaxSize().then(if (wrap) Modifier else Modifier.horizontalScroll(rememberScrollState())), state = list, contentPadding = PaddingValues(14.dp),
                         verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         itemsIndexed(filtered) { _, line ->
                             val tint = when (LogLevel.of(line)) {
-                                LogLevel.ERROR -> if (LocalDarkTheme.current) Color(0xFFFFB4A8) else Color(0xFFB42332)
-                                LogLevel.WARN -> if (LocalDarkTheme.current) Color(0xFFE9D097) else Color(0xFF8A5A12)
-                                LogLevel.MARK -> if (LocalDarkTheme.current) Color(0xFFAFE0BD) else Color(0xFF226A43)
-                                LogLevel.INFO -> if (LocalDarkTheme.current) Color(0xFFAFCBFF) else Color(0xFF2859A3)
-                                LogLevel.DEBUG -> if (LocalDarkTheme.current) Color(0xFFD5B8FF) else Color(0xFF7350A0)
-                                LogLevel.TRACE -> MaterialTheme.colorScheme.onSurfaceVariant
-                                else -> MaterialTheme.colorScheme.onSurface
+                                LogLevel.ERROR -> if (darkConsole) Color(0xFFFFB4A8) else Color(0xFFB42332)
+                                LogLevel.WARN -> if (darkConsole) Color(0xFFE9D097) else Color(0xFF80500B)
+                                LogLevel.MARK -> if (darkConsole) Color(0xFFAFE0BD) else Color(0xFF1F6942)
+                                LogLevel.INFO -> if (darkConsole) Color(0xFFAFCBFF) else Color(0xFF2859A3)
+                                LogLevel.DEBUG -> if (darkConsole) Color(0xFFD5B8FF) else Color(0xFF6D478D)
+                                LogLevel.TRACE -> if (darkConsole) Color(0xFFB2C0D8) else Color(0xFF343D4D)
+                                else -> if (darkConsole) Color(0xFFF0F2F6) else Color(0xFF151A21)
                             }
                             Text(line, fontFamily = FontFamily.Monospace, color = tint, fontSize = fontSize.sp, lineHeight = (fontSize + 4).sp, softWrap = wrap)
                         }
@@ -302,9 +310,10 @@ private fun LogConsole(logs: List<String>, onClear: () -> Unit, processRunning: 
             }, enabled = processRunning && input.isNotEmpty()) { Icon(Icons.Rounded.KeyboardReturn, "发送到框架进程") }
         }
     }
+    if (colorDialog) ConsoleColorDialog { colorDialog = false }
     if (fullscreen) Dialog(onDismissRequest = { fullscreen = false },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Surface(Modifier.fillMaxSize().then(entranceMotion("full-log", panel = true)), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("框架实时日志", Modifier.weight(1f).padding(16.dp), style = MaterialTheme.typography.titleMedium)
