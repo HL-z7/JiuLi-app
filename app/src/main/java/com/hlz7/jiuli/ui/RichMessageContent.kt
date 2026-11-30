@@ -41,6 +41,9 @@ internal fun RichMessageContent(message: MessageEnvelope, config: ProtocolConfig
                                 online: Boolean, depth: Int = 0, hideReply: Boolean = false) {
     val contentContext = LocalContext.current
     val parts = remember(message.rawJson, message.text, hideReply) { MessageContent.parts(message).filter { !hideReply || it.type != "reply" } }
+    val container = parts.firstOrNull { it.type in setOf("long_msg", "forward") }
+    val hasOuterImage = parts.any { it.type in setOf("image", "flash", "bface") }
+    var imageFailed by remember(message.rawJson) { mutableStateOf(false) }
     var inspected by remember { mutableStateOf<String?>(null) }
     var forward by remember { mutableStateOf<MessagePart?>(null) }
     var localForward by remember { mutableStateOf<JSONArray?>(null) }
@@ -51,13 +54,22 @@ internal fun RichMessageContent(message: MessageEnvelope, config: ProtocolConfig
     }
     if (parts.isEmpty()) Text(message.text.ifBlank { "（空消息）" })
     if (parts.isNotEmpty() && parts.all { it.type == "node" }) {
-        MessageTile(Icons.Rounded.Forum, "聊天记录 · ${parts.size} 条", "点击查看合并转发") {
-            localForward = JSONArray().apply { parts.forEach { put(it.data) } }
+        val nodes = remember(parts) {
+            JSONArray().apply {
+                parts.forEach { node ->
+                    val embedded = MessageContent.containerNodes(node)
+                    if (embedded == null) put(node.data) else repeat(minOf(embedded.length(), 200)) { put(embedded.get(it)) }
+                }
+            }
+        }
+        MessageTile(Icons.Rounded.Forum, "合并转发 · ${nodes.length()} 条", "查看聊天记录") {
+            localForward = nodes
         }
     } else parts.forEach { part ->
         when (part.type) {
             "text" -> Text(part.value("text"), style = MaterialTheme.typography.bodyMedium.copy(fontSize = LocalAppearance.current.chatFontSize.sp))
-            "image", "flash", "bface" -> if (config != null) MessageImage(part, config, online, controller) else Text("[图片 · 无连接配置]")
+            "image", "flash", "bface" -> if (config != null) MessageImage(part, config, online, controller,
+                onFailure = { imageFailed = true }, showError = container == null) else Text("[图片 · 无连接配置]")
             "face" -> Text(faceEmoji(part.value("id")), style = MaterialTheme.typography.headlineMedium)
             "at" -> Text("@${part.value("_app_name").ifBlank { part.value("qq").let { if (it == "all") "全体成员" else it } }}",
                 color = MaterialTheme.colorScheme.primary)
@@ -65,9 +77,11 @@ internal fun RichMessageContent(message: MessageEnvelope, config: ProtocolConfig
                 Text("引用消息 #${part.value("id")}", Modifier.padding(8.dp), style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            "forward", "node", "long_msg" -> MessageTile(Icons.Rounded.Forum, "合并转发", part.value("fileName").ifBlank { "点击查看聊天记录" }) {
-                val embedded = part.data.optJSONArray("data")
-                if (embedded != null) localForward = embedded else forward = part
+            "forward", "node", "long_msg" -> MessageTile(Icons.Rounded.Forum, if (part.type == "long_msg") "长消息" else "合并转发",
+                part.value("fileName").ifBlank { if (part.type == "long_msg") "查看完整内容" else "查看聊天记录" }) {
+                val embedded = MessageContent.containerNodes(part)
+                forward = part
+                localForward = embedded
             }
             "record", "voice", "video", "file" -> AttachmentTile(part, message, config, controller, online)
             "poke" -> Text("戳一戳 ${part.value("qq").ifBlank { part.value("id") }}", style = MaterialTheme.typography.bodySmall)
@@ -104,6 +118,9 @@ internal fun RichMessageContent(message: MessageEnvelope, config: ProtocolConfig
             }
         }
     }
+    if (depth < 2 && container != null && (container.type == "long_msg" || imageFailed)) {
+        InlineContainerPreview(container, message, config, controller, online, depth, includeImages = !hasOuterImage || imageFailed)
+    }
     if (depth < 3 && (forward != null || localForward != null)) ForwardViewer(forward, localForward, config, controller, online, depth + 1) {
         forward = null; localForward = null
     }
@@ -111,7 +128,8 @@ internal fun RichMessageContent(message: MessageEnvelope, config: ProtocolConfig
 
 @Composable
 private fun MessageTile(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, description: String, onClick: () -> Unit) {
-    Surface(onClick = onClick, color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.8f), shape = RoundedCornerShape(14.dp)) {
+    Surface(onClick = onClick, color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.88f), shape = RoundedCornerShape(14.dp),
+        border = surfaceOutline(.48f)) {
         Row(Modifier.widthIn(min = 160.dp, max = 260.dp).padding(12.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
@@ -124,7 +142,8 @@ private fun MessageTile(icon: androidx.compose.ui.graphics.vector.ImageVector, t
 }
 
 @Composable
-internal fun MessageImage(part: MessagePart, config: ProtocolConfig, online: Boolean, controller: ProtocolController) {
+internal fun MessageImage(part: MessagePart, config: ProtocolConfig, online: Boolean, controller: ProtocolController,
+    onFailure: () -> Unit = {}, showError: Boolean = true) {
     val context = LocalContext.current
     val media = remember { ChatMedia.get(context) }
     var file by remember { mutableStateOf<File?>(null) }
@@ -135,7 +154,7 @@ internal fun MessageImage(part: MessagePart, config: ProtocolConfig, online: Boo
     LaunchedEffect(part.data.toString(), config.baseUrl, config.selfId, attempt, online) {
         try {
             error = null
-            file = try { media.load(part, config, cacheOnly = !online) }
+            file = try { media.loadChatImage(part, config, cacheOnly = !online) }
             catch (failure: Exception) {
                 if (failure is CancellationException || !online || config.kind == ProtocolKind.ICQQ_WEB ||
                     part.value("file").isBlank() || part.value("_app_local").isNotBlank()) throw failure
@@ -147,7 +166,7 @@ internal fun MessageImage(part: MessagePart, config: ProtocolConfig, online: Boo
             }
         }
         catch (cancelled: CancellationException) { throw cancelled }
-        catch (failure: Exception) { error = failure.message ?: "图片读取失败" }
+        catch (failure: Exception) { error = failure.message ?: "图片读取失败"; onFailure() }
     }
     if (file != null) {
         AsyncImage(model = ImageRequest.Builder(context).data(file).size(900, 900).crossfade(true).build(), imageLoader = media.imageLoader,
@@ -155,9 +174,45 @@ internal fun MessageImage(part: MessagePart, config: ProtocolConfig, online: Boo
             modifier = Modifier.widthIn(min = 100.dp, max = 230.dp).heightIn(min = 80.dp, max = 260.dp).clickable {
                 keyboard?.hide(); viewer = true
             })
-    } else if (error != null) MessageTile(Icons.Rounded.BrokenImage, "图片暂不可用", error!!) { attempt++ }
-    else Box(Modifier.size(160.dp, 100.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp) }
+    } else if (error != null && showError) MessageTile(Icons.Rounded.BrokenImage, "图片暂不可用", error!!) { attempt++ }
+    else if (error == null) Box(Modifier.size(160.dp, 100.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp) }
     if (viewer && file != null) PhotoViewer(file!!, media) { viewer = false }
+}
+
+private suspend fun expandContainer(part: MessagePart, config: ProtocolConfig?, controller: ProtocolController, online: Boolean): JSONArray {
+    MessageContent.containerNodes(part)?.let { return it }
+    check(online && config != null) { "连接后可读取完整内容" }
+    require(part.resourceId.isNotBlank()) { "消息没有提供内容编号" }
+    val params = JSONObject().put("id", part.resourceId).put("fileName", part.value("fileName"))
+    val action = if (part.type == "long_msg") "longMessage" else "forward"
+    return MessageContent.expandedNodes(controller.action(action, params = params, expectedProfile = MessageIdentity.profileKey(config)).getOrThrow())
+        .also { check(it.length() > 0) { "协议端未返回可展开的内容" } }
+}
+
+@Composable
+private fun InlineContainerPreview(part: MessagePart, parent: MessageEnvelope, config: ProtocolConfig?, controller: ProtocolController,
+    online: Boolean, depth: Int, includeImages: Boolean) {
+    var preview by remember(part.data.toString()) { mutableStateOf<MessageEnvelope?>(null) }
+    LaunchedEffect(part.data.toString(), config?.let(MessageIdentity::profileKey), online, includeImages) {
+        try {
+            val nodes = expandContainer(part, config, controller, online)
+            val content = JSONArray()
+            repeat(minOf(nodes.length(), 6)) { index ->
+                val row = nodes.optJSONObject(index) ?: return@repeat
+                val parts = MessageContent.parse(MessageContent.nodeParts(row))
+                parts.filter {
+                    val image = it.type in setOf("image", "flash", "bface")
+                    if (image) includeImages else part.type == "long_msg" && it.type !in setOf("long_msg", "forward", "node", "reply")
+                }.forEach {
+                    if (content.length() < (if (part.type == "long_msg") 16 else 3))
+                        content.put(JSONObject().put("type", it.type).put("data", it.data))
+                }
+            }
+            if (content.length() > 0) preview = parent.copy(rawJson = JSONObject().put("message", content).toString(), text = "")
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { /* The full viewer still provides its own error and retry. */ }
+    }
+    preview?.let { RichMessageContent(it, config, controller, online, depth + 1) }
 }
 
 @Composable
@@ -251,24 +306,28 @@ private fun ForwardViewer(part: MessagePart?, cached: JSONArray?, config: Protoc
                           online: Boolean, depth: Int, onDismiss: () -> Unit) {
     var items by remember { mutableStateOf(cached) }
     var error by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(part?.data?.toString()) {
+    var reload by remember { mutableIntStateOf(0) }
+    LaunchedEffect(part?.data?.toString(), reload, online) {
         if (cached != null || part == null) return@LaunchedEffect
         try {
-            check(online) { "请连接协议端后读取合并转发详情" }
-            val result = controller.action("forward", params = JSONObject().put("id", part.value("id").ifBlank { part.value("resid") }),
-                expectedProfile = config?.let(MessageIdentity::profileKey)).getOrThrow()
-            items = MessageContent.wire(result.optJSONArray("messages") ?: result.optJSONArray("items") ?: JSONArray())
+            error = null
+            items = expandContainer(part, config, controller, online)
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { error = failure.message ?: "读取转发失败" }
     }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        DialogSystemBars()
+        Surface(Modifier.fillMaxSize().then(entranceMotion("forward-viewer", panel = true)), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
                 Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("合并转发 · ${items?.length() ?: 0} 条", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                    IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, "关闭合并转发") }
+                    val title = if (part?.type == "long_msg") "长消息" else "合并转发"
+                    Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, "关闭消息详情") }
                 }
-                error?.let { ErrorNotice(it, Modifier.padding(16.dp)) }
+                error?.let {
+                    ErrorNotice(it, Modifier.padding(horizontal = 16.dp))
+                    TextButton({ reload++ }, Modifier.padding(horizontal = 16.dp)) { Text("重新读取") }
+                }
                 if (items == null && error == null) CircularProgressIndicator(Modifier.padding(24.dp))
                 val messages = remember(items?.toString()) {
                     val array = items ?: JSONArray()
@@ -276,7 +335,7 @@ private fun ForwardViewer(part: MessagePart?, cached: JSONArray?, config: Protoc
                         val item = array.optJSONObject(index) ?: JSONObject()
                         val row = item.optJSONObject("_app_preview") ?: item
                         val sender = row.optJSONObject("sender") ?: JSONObject()
-                        val content = row.optJSONArray("content") ?: row.optJSONArray("message") ?: JSONArray()
+                        val content = MessageContent.nodeParts(row)
                         MessageEnvelope("forward:$index", "private:0", row.optString("user_id"),
                             row.optString("nickname").ifBlank { sender.optString("nickname") }.ifBlank { row.optString("name", "消息节点") },
                             row.optString("text").ifBlank { MessageContent.summary(content) }.ifBlank { "节点 #${row.optString("id")}，协议端未返回展开内容" },

@@ -1,5 +1,7 @@
 package com.hlz7.jiuli.ui
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
@@ -32,6 +34,16 @@ fun SettingsScreen(state: RuntimeState, protocols: ProtocolUiState, appearance: 
                    onHeap: (Int) -> Unit, workspace: WorkspaceActions, onMessages: () -> Unit, onDocs: () -> Unit) {
     var selected by rememberSaveable { mutableStateOf<SettingPage?>(null) }
     val context = LocalContext.current
+    val updates = remember(context) { com.hlz7.jiuli.runtime.AppUpdates.get(context) }
+    val update by updates.state.collectAsStateWithLifecycle()
+    val updateOpen = selected == SettingPage.UPDATES
+    DisposableEffect(updateOpen) {
+        if (updateOpen) updates.onUpdatePage(true)
+        onDispose { if (updateOpen) updates.onUpdatePage(false) }
+    }
+    val console = remember(context) { ConsolePreferences.get(context) }
+    val consoleStyle by console.style.collectAsStateWithLifecycle()
+    var colorDialog by remember { mutableStateOf(false) }
     val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + LocalNavigationClearance.current), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { WorkspaceHeader("设置", "JiuLi $version") }
@@ -41,7 +53,8 @@ fun SettingsScreen(state: RuntimeState, protocols: ProtocolUiState, appearance: 
         item { LinkRow(Icons.Rounded.Code, "编辑器与终端", "字体大小、自动换行和缩进", { selected = SettingPage.EDITOR }) }
         item { SectionHeading("运行与维护") }
         item { LinkRow(Icons.Rounded.Storage, "存储管理", "按类别查看大小与选择清理", { selected = SettingPage.STORAGE }) }
-        item { LinkRow(Icons.Rounded.SystemUpdate, "App 更新与下载源", "独立仓库、私库密钥、GitHub 下载代理", { selected = SettingPage.UPDATES }) }
+        item { LinkRow(Icons.Rounded.SystemUpdate, "App 更新与下载源", update.availableTag?.let { "可更新至 $it" } ?: "版本检查与 GitHub 下载代理",
+            { selected = SettingPage.UPDATES }, unread = update.unread) }
         item { LinkRow(Icons.Rounded.FolderShared, "共享目录", state.workspacePath ?: "选择可供外部文件管理器查看的目录", { selected = SettingPage.WORKSPACE }) }
         item { LinkRow(Icons.Rounded.Memory, "运行设置", "Node.js 堆内存上限", { selected = SettingPage.RUNTIME }) }
         item { LinkRow(Icons.Rounded.ManageAccounts, "协议连接", "${protocols.configs.size} 个已保存连接", onMessages) }
@@ -54,7 +67,13 @@ fun SettingsScreen(state: RuntimeState, protocols: ProtocolUiState, appearance: 
                     Panel {
                         SectionHeading("主题模式")
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { ThemeMode.entries.forEach { mode -> FilterChip(appearance.theme == mode, { onAppearance(appearance.copy(theme = mode)) }, { Text(mode.label) }) } }
-                        SettingSwitch("减少动效", "关闭进入和按压动画", appearance.reduceMotion) { onAppearance(appearance.copy(reduceMotion = it)) }
+                        SectionHeading("动效强度")
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            MotionLevel.entries.forEach { level ->
+                                FilterChip((if (appearance.reduceMotion) MotionLevel.OFF else appearance.motion) == level,
+                                    { onAppearance(appearance.copy(motion = level, reduceMotion = level == MotionLevel.OFF)) }, { Text(level.label) })
+                            }
+                        }
                         SettingSwitch("流动背景", "开启会增加持续绘制；默认静态渐变", appearance.animateBackground) { onAppearance(appearance.copy(animateBackground = it)) }
                         SettingSwitch("卡片背景模糊", "默认仅小面积玻璃控件模糊，列表使用轻量半透明", appearance.blurCards) { onAppearance(appearance.copy(blurCards = it)) }
                     }
@@ -72,7 +91,9 @@ fun SettingsScreen(state: RuntimeState, protocols: ProtocolUiState, appearance: 
                     SettingSwitch("代码自动换行", "下一次打开文件时生效", appearance.editorWrap) { onAppearance(appearance.copy(editorWrap = it)) }
                     Text("缩进宽度", style = MaterialTheme.typography.titleSmall)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf(2, 4, 8).forEach { size -> FilterChip(appearance.editorTabSize == size, { onAppearance(appearance.copy(editorTabSize = size)) }, { Text("$size 空格") }) } }
-                    SizePreference("终端字号", appearance.terminalFontSize, 11..22) { onAppearance(appearance.copy(terminalFontSize = it)) }
+                    SizePreference("终端字号", consoleStyle.terminalSize ?: appearance.terminalFontSize, 8..28, console::terminalSize)
+                    SizePreference("日志字号", consoleStyle.logSize, 8..28, console::logSize)
+                    OutlinedButton({ colorDialog = true }) { Text("自定义日志背景") }
                     Text("代码编辑器提供兼容文本模式，可在设备 WebView 不兼容时继续查看与保存文件。", style = MaterialTheme.typography.bodySmall)
                 }
                 SettingPage.STORAGE -> StoragePanel(initiallyOpen = true)
@@ -87,6 +108,7 @@ fun SettingsScreen(state: RuntimeState, protocols: ProtocolUiState, appearance: 
             }
         }
     }
+    if (colorDialog) ConsoleColorDialog { colorDialog = false }
 }
 
 @Composable
@@ -94,7 +116,8 @@ private fun SettingsDetail(title: String, dismiss: () -> Unit, content: @Composa
     BackHandler { dismiss() }
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         CompositionLocalProvider(LocalGlassEnabled provides false) {
-            Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background.copy(alpha = 1f)) {
+            DialogSystemBars()
+            Surface(Modifier.fillMaxSize().then(entranceMotion(title, panel = true)), color = MaterialTheme.colorScheme.background) {
                 Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
                     WorkspaceHeader(title) { IconButton(onClick = dismiss) { Icon(Icons.Rounded.Close, "关闭设置详情") } }
                     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp), content = content)

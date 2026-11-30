@@ -157,7 +157,7 @@ fun GlassButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boo
 }
 
 @Immutable
-data class GlassNavItem(val label: String, val icon: ImageVector)
+data class GlassNavItem(val label: String, val icon: ImageVector, val unread: Boolean = false)
 
 @Composable
 fun GlassBottomBar(items: List<GlassNavItem>, selectedIndex: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
@@ -180,7 +180,9 @@ fun GlassBottomBar(items: List<GlassNavItem>, selectedIndex: Int, onSelect: (Int
                 Column(Modifier.weight(1f).heightIn(min = tokens.touchSize).clip(CircleShape).background(tint)
                     .selectable(selected, onClick = { onSelect(index) }, role = Role.Tab).padding(vertical = tokens.gap),
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(tokens.gap / 2)) {
-                    Icon(item.icon, null, Modifier.size(tokens.iconSize), tint = colors.text)
+                    androidx.compose.material3.BadgedBox(badge = { if (item.unread) com.hlz7.jiuli.ui.UpdateDot() }) {
+                        Icon(item.icon, null, Modifier.size(tokens.iconSize), tint = colors.text)
+                    }
                     Text(item.label, style = MaterialTheme.typography.labelSmall, color = colors.text)
                 }
             }

@@ -192,7 +192,7 @@ internal fun ManagementDocument(title: String, dismiss: () -> Unit, content: @Co
     Dialog(dismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         DialogSystemBars()
         CompositionLocalProvider(LocalGlassEnabled provides false) {
-            Surface(Modifier.fillMaxSize().then(entranceMotion(title)), color = MaterialTheme.colorScheme.background) {
+            Surface(Modifier.fillMaxSize().then(entranceMotion(title, panel = true)), color = MaterialTheme.colorScheme.background) {
                 Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     WorkspaceHeader(title) { IconButton(onClick = dismiss) { Icon(Icons.Rounded.Close, "关闭详情") } }

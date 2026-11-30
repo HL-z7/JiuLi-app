@@ -130,7 +130,7 @@ fun FilesScreen(state: RuntimeState, runtime: RuntimeManager, actions: Workspace
         else if (grid) LazyVerticalGrid(GridCells.Adaptive(140.dp), Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 8.dp + LocalNavigationClearance.current)) {
             items(filtered.size, key = { filtered[it].name }) { index ->
                 val file = filtered[index]
-                Surface(onClick = { open(file) }, enabled = !loading, color = MaterialTheme.colorScheme.surface.copy(alpha = .55f), modifier = Modifier.padding(4.dp), shape = RoundedCornerShape(16.dp)) {
+                Surface(onClick = { open(file) }, enabled = !loading, color = MaterialTheme.colorScheme.surface.copy(alpha = .87f), modifier = Modifier.padding(4.dp), shape = RoundedCornerShape(16.dp), border = surfaceOutline()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(if (file.isDirectory) Icons.Rounded.Folder else Icons.AutoMirrored.Rounded.InsertDriveFile, null, Modifier.size(30.dp), tint = MaterialTheme.colorScheme.primary)
                         Text(file.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
@@ -141,7 +141,8 @@ fun FilesScreen(state: RuntimeState, runtime: RuntimeManager, actions: Workspace
             }
         } else LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 8.dp + LocalNavigationClearance.current)) {
             items(filtered, key = { it.name }) { file ->
-                Surface(onClick = { open(file) }, enabled = !loading, color = MaterialTheme.colorScheme.surface.copy(alpha = .4f)) {
+                Surface(onClick = { open(file) }, enabled = !loading, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = .85f), shape = RoundedCornerShape(15.dp), border = surfaceOutline(.45f)) {
                     Row(Modifier.fillMaxWidth().heightIn(min = if (LocalAppearance.current.compactLists) 62.dp else 78.dp).padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Icon(if (file.isDirectory) Icons.Rounded.Folder else Icons.AutoMirrored.Rounded.InsertDriveFile, null, Modifier.size(26.dp), tint = MaterialTheme.colorScheme.primary)
@@ -175,7 +176,8 @@ fun FilesScreen(state: RuntimeState, runtime: RuntimeManager, actions: Workspace
     operation?.let { selected -> FileOperationDialog(selected, shared, manager, repository, { refresh++ }) { operation = null } }
     if (recycleBin) FileRecycleBin(manager, { refresh++ }) { recycleBin = false }
     if (folderSettings) Dialog(onDismissRequest = { folderSettings = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxWidth().padding(16.dp), color = MaterialTheme.colorScheme.background, shape = RoundedCornerShape(24.dp)) {
+        Surface(Modifier.fillMaxWidth().padding(16.dp).then(entranceMotion("folder-settings", panel = true)), color = MaterialTheme.colorScheme.background,
+            shape = RoundedCornerShape(24.dp), border = surfaceOutline()) {
             Column(Modifier.padding(16.dp)) {
                 Row { Text("共享目录设置", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge); IconButton(onClick = { folderSettings = false }) { Icon(Icons.Rounded.Close, "关闭共享设置") } }
                 WorkspaceCard(state, actions)
@@ -195,7 +197,7 @@ private fun FilePreview(file: WorkspaceFile, path: List<String>, repository: Run
         catch (failure: Exception) { error = failure.message ?: "无法预览文件" }
     }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Surface(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+        Surface(Modifier.fillMaxSize().then(entranceMotion("file-preview", panel = true)).windowInsetsPadding(WindowInsets.safeDrawing),
             color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

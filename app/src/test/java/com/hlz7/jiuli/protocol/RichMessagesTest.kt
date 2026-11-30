@@ -10,6 +10,37 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RichMessagesTest {
+    @Test fun nestedLongMessageKeepsResourceAndActualImageCandidates() {
+        val part = MessageContent.parse(JSONArray("""[{"type":"long_msg","resid":"cq-res","data":{"text":"preview"}}]""")).single()
+        assertEquals("cq-res", part.resourceId)
+        val response = JSONObject("""{"messages":[{"data":{"message":[{"type":"image","data":{"url":"https://qq.invalid/expired","file":{"url":"https://qq.invalid/live","file":"file:///tmp/p.png"}}}]}}]}""")
+        val node = MessageContent.expandedNodes(response).getJSONObject(0)
+        val image = MessageContent.parse(MessageContent.nodeParts(node)).single()
+        assertEquals(listOf("https://qq.invalid/expired", "https://qq.invalid/live", "file:///tmp/p.png"), ChatMedia.imageCandidates(image))
+        assertEquals("AAA=", ChatMedia.inlineImage("data:image/png;base64,AAA="))
+        assertNull(ChatMedia.inlineImage("data:text/html;base64,AAA="))
+    }
+    @Test fun longMessageUsesDedicatedIcqqRouteAndOneBotForwardLookup() = runBlocking {
+        MockWebServer().use { server ->
+            server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse =
+                    if (request.path?.endsWith("-ws") == true) MockResponse().withWebSocketUpgrade(object : okhttp3.WebSocketListener() {})
+                    else MockResponse().setBody("""{"status":"ok","retcode":0,"messages":[],"data":{"messages":[]}}""")
+            }
+            val panel = IcqqWebAdapter()
+            panel.connect(ProtocolConfig(ProtocolKind.ICQQ_WEB, server.url("/hl-icqq-web").toString(), selfId = "123", allowLanHttp = true)) {}
+            assertTrue(panel.action("longMessage", null, JSONObject().put("id", "archive")).isSuccess)
+            var request = server.takeRequest()
+            if (request.path?.endsWith("-ws") == true) request = server.takeRequest()
+            assertEquals("/hl-icqq-web/api/bot/123/long-msg/archive", request.path)
+            panel.disconnect()
+            val oneBot = OneBotV11Adapter()
+            oneBot.connect(ProtocolConfig(ProtocolKind.NAPCAT, server.url("/").toString(), selfId = "123", allowLanHttp = true)) {}
+            assertTrue(oneBot.action("longMessage", null, JSONObject().put("id", "archive")).isSuccess)
+            assertEquals("/get_forward_msg", server.takeRequest().path)
+            oneBot.disconnect()
+        }
+    }
     @Test fun cqEscapesAndFlatIcqqSegmentsNormalize() {
         val parts = MessageContent.cq("你好[CQ:at,qq=123][CQ:image,file=https://x.invalid/a&#44;b]&amp;&#91;ok&#93;")
         assertEquals(listOf("text", "at", "image", "text"), parts.map { it.type })

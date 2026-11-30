@@ -10,7 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun WarmNavigation(selected: Page, choose: (Page) -> Unit) {
+internal fun WarmNavigation(selected: Page, choose: (Page) -> Unit, updateUnread: Boolean = false) {
     Surface(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 6.dp),
         shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), shadowElevation = 3.dp) {
@@ -19,11 +19,18 @@ internal fun WarmNavigation(selected: Page, choose: (Page) -> Unit) {
                 Surface(onClick = { choose(page) }, modifier = Modifier.weight(1f).fillMaxHeight(), shape = RoundedCornerShape(14.dp),
                     color = if (selected == page) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                        Icon(page.icon, null, Modifier.size(20.dp), tint = if (selected == page) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                        NavigationGlyph(page, updateUnread, tint = if (selected == page) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(page.title, style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun NavigationGlyph(page: Page, updateUnread: Boolean, tint: androidx.compose.ui.graphics.Color = LocalContentColor.current) {
+    BadgedBox(badge = { if (page == Page.SETTINGS && updateUnread) UpdateDot() }) {
+        Icon(page.icon, page.title, Modifier.size(21.dp), tint = tint)
     }
 }

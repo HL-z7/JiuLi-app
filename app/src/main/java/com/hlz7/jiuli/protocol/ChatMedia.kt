@@ -101,10 +101,11 @@ class ChatMedia private constructor(context: Context) {
             check(file.isFile) { "本机媒体已清理" }
             return@withContext file
         }
-        val value = part.value("url").ifBlank { part.value("file") }
-        if (value.startsWith("base64://")) {
-            require(value.length < IMAGE_LIMIT * 1.4) { "内嵌媒体超过限制" }
-            val bytes = Base64.decode(value.removePrefix("base64://"), Base64.DEFAULT)
+        val value = imageCandidates(part).firstOrNull().orEmpty()
+        val inline = inlineImage(value)
+        if (inline != null) {
+            require(inline.length < IMAGE_LIMIT * 1.4) { "内嵌媒体超过限制" }
+            val bytes = Base64.decode(inline, Base64.DEFAULT)
             val mime = validateImage(bytes)
             return@withContext File(cache, digest(bytes) + "." + extension(mime)).apply { if (!exists()) writeBytes(bytes) }
         }
@@ -145,6 +146,19 @@ class ChatMedia private constructor(context: Context) {
             }
             error("媒体重定向次数过多")
         }
+    }
+
+    suspend fun loadChatImage(part: MessagePart, config: ProtocolConfig, cacheOnly: Boolean): File {
+        if (part.value("_app_local").isNotBlank()) return load(part, config, cacheOnly = cacheOnly)
+        var failure: Exception? = null
+        for (address in imageCandidates(part)) {
+            try {
+                val candidate = MessagePart(part.type, JSONObject().put("url", address))
+                return load(candidate, config, cacheOnly = cacheOnly)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Exception) { failure = error }
+        }
+        throw failure ?: IllegalArgumentException("图片未提供可用的地址")
     }
 
     suspend fun saveSticker(part: MessagePart, config: ProtocolConfig, title: String = "收藏表情"): Sticker = withContext(Dispatchers.IO) {
@@ -212,6 +226,16 @@ class ChatMedia private constructor(context: Context) {
         }
     }
     companion object {
+        internal fun imageCandidates(part: MessagePart): List<String> {
+            val file = part.data.optJSONObject("file")
+            return listOf(part.data.opt("url") as? String, file?.optString("url"), part.data.opt("file") as? String,
+                file?.optString("file"), part.data.opt("src") as? String).filterNotNull().filter { it.isNotBlank() && it != "null" }.distinct()
+        }
+        internal fun inlineImage(value: String): String? {
+            if (value.startsWith("base64://")) return value.removePrefix("base64://")
+            val prefix = value.substringBefore(',')
+            return if (prefix.startsWith("data:image/") && prefix.endsWith(";base64") && ',' in value) value.substringAfter(',') else null
+        }
         private const val IMAGE_LIMIT = 10L * 1024 * 1024
         @Volatile private var instance: ChatMedia? = null
         fun get(context: Context): ChatMedia = instance ?: synchronized(this) { instance ?: ChatMedia(context).also { instance = it } }
@@ -228,7 +252,7 @@ class ChatMedia private constructor(context: Context) {
             if (image && config.kind == ProtocolKind.ICQQ_WEB && !mayAuthenticate(resolved, config)) {
                 // icqq image files may be server-local paths, or QQ links requiring the server's Referer.
                 return (config.baseUrl.trimEnd('/') + "/api/bot/${config.selfId}/image-proxy").toHttpUrl().newBuilder()
-                    .addQueryParameter("url", value).build().toString()
+                    .addQueryParameter("url", value.removePrefix("file://")).build().toString()
             }
             return resolved
         }

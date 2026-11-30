@@ -298,7 +298,7 @@ class OneBotV11Adapter : BaseProtocolAdapter() {
                 it.optJSONObject("data") ?: JSONObject().put("ok", true)
             }
         }
-        val names = mapOf("forward" to "get_forward_msg", "recall" to "delete_msg", "poke" to "send_poke",
+        val names = mapOf("forward" to "get_forward_msg", "longMessage" to "get_forward_msg", "recall" to "delete_msg", "poke" to "send_poke",
             "members" to "get_group_member_list", "groupInfo" to "get_group_info", "account" to "get_login_info",
             "status" to "get_status", "version" to "get_version_info", "message" to "get_msg",
             "image" to "get_image", "record" to "get_record", "groupFile" to "get_group_file_url",
@@ -314,7 +314,7 @@ class OneBotV11Adapter : BaseProtocolAdapter() {
                 "muteMember", "muteAll", "setCard", "setAdmin", "kick", "quit", "groupFiles", "folderFiles", "memberInfo"))
             body.put("group_id", session.id.substringAfter(':').toLong())
         if (action == "poke" && session?.isGroup != true) body.put("user_id", session?.id?.substringAfter(':')?.toLong())
-        if (action == "forward" && !body.has("message_id")) body.put("message_id", body.optString("id"))
+        if (action in setOf("forward", "longMessage") && !body.has("message_id")) body.put("message_id", body.optString("id"))
         return httpJson("${cfg.baseUrl.trimEnd('/')}/$endpoint", cfg.accessToken, body).mapCatching { response ->
             check(response.optString("status", "ok") !in setOf("failed", "error") && response.optInt("retcode") == 0) {
                 response.optString("message").ifBlank { "协议端不支持此能力或权限不足（${response.optInt("retcode")}）" }
@@ -487,7 +487,9 @@ class IcqqWebAdapter : BaseProtocolAdapter() {
             }
         }
         val endpoint = when (action) {
-            "forward" -> "/api/bot/$selfId/forward/$id"
+            "forward" -> "/api/bot/$selfId/forward/$id" + params.optString("fileName").takeIf(String::isNotBlank)
+                ?.let { "?fileName=${URLEncoder.encode(it, "UTF-8")}" }.orEmpty()
+            "longMessage" -> "/api/bot/$selfId/long-msg/$id"
             "recall" -> "/api/bot/$selfId/$chat/$target/recall"
             "poke" -> "/api/bot/$selfId/$chat/$target/poke"
             "members" -> "/api/bot/$selfId/group/$target/members"
