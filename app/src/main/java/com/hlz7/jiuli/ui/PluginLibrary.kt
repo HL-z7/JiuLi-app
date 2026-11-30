@@ -131,8 +131,9 @@ internal fun RepositoryVersions(local: LocalManagement, api: PanelApi?, id: Stri
     var detail by remember(id) { mutableStateOf("") }
     var ref by remember(id) { mutableStateOf("") }
     var references by remember(id) { mutableStateOf<List<String>>(emptyList()) }
+    var historyTab by remember { mutableIntStateOf(0) }
     suspend fun read(fetch: Boolean) {
-        detail = if (api == null) local.gitDetails(id, fetch)
+        detail = if (api == null) local.repositoryHistory(id, fetch).toString()
         else api.call(if (plugin) "/api/plugins-market/versions?name=${encode(name)}" else "/api/git/logs?id=${encode(id)}").toString(2)
         references = if (api == null) local.versionReferences(id) else {
             val value = runCatching { JSONObject(detail) }.getOrDefault(JSONObject())
@@ -156,25 +157,31 @@ internal fun RepositoryVersions(local: LocalManagement, api: PanelApi?, id: Stri
             TextButton(onClick = {
                 val chosen = ref
                 confirm("将 $name 切换到 $chosen？") {
-                    detail = if (api == null) local.checkoutVersion(id, chosen)
+                    detail = if (api == null) { local.checkoutVersion(id, chosen); local.repositoryHistory(id).toString() }
                     else api.call(if (plugin) "/api/plugins-market/checkout" else "/api/git/checkout",
                         JSONObject().put(if (plugin) "name" else "id", if (plugin) name else id).put("ref", chosen)).toString(2)
                 }
             }, enabled = !busy && ref.isNotBlank()) { Text("切换版本") }
         }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        val model = runCatching { JSONObject(detail) }.getOrDefault(JSONObject())
+        Text("当前分支：${model.optString("branch").ifBlank { "分离提交" }}", style = MaterialTheme.typography.labelMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("提交历史", "工作区改动").forEachIndexed { index, label -> FilterChip(historyTab == index, { historyTab = index }, { Text(label) }) }
+        }
         LazyColumn(Modifier.weight(1f)) {
             val history = runCatching { JSONObject(detail).optJSONArray("logs") }.getOrNull()
-            if (history != null) items(history.length()) { index ->
+            if (history != null && historyTab == 0) items(history.length()) { index ->
                 val commit = history.optJSONObject(index)
                 if (commit != null) TextButton({ ref = commit.optString("hash") }) {
                     Column(Modifier.fillMaxWidth()) {
                         Text(commit.optString("subject"), style = MaterialTheme.typography.titleSmall)
-                        Text("${commit.optString("hash").take(10)} · ${commit.optString("author")}", style = MaterialTheme.typography.labelSmall)
+                        Text("${commit.optString("hash").take(10)} · ${commit.optString("author")} · ${commit.optString("date").take(10)}", style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }
-            item { SelectionContainer { Text(detail, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall) } }
+            if (historyTab == 1) item { MarkdownContent("```diff\n${model.optString("status")}\n${model.optString("diff").ifBlank { "没有本地差异或服务端未提供差异" }}\n```", {}) }
+            if (historyTab == 0 && history?.length() == 0) item { Text("尚无提交记录，请刷新或检查仓库状态") }
         }
     }
 }

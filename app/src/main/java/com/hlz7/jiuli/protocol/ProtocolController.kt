@@ -427,7 +427,10 @@ class ProtocolController internal constructor(
                             ProtocolKind.ICQQ_WEB -> IcqqWebAdapter()
                         }
                     }, CoroutineScope(SupervisorJob() + Dispatchers.IO), loaded.exceptionOrNull()?.message,
-                    { profile, message, config -> MessageNotifications.show(app, profile, message, config) })
+                    { profile, message, config ->
+                        SessionPreferences.get(app).incoming(profile, message)
+                        MessageNotifications.show(app, profile, message, config)
+                    })
             }.also { instance = it }
         }
     }

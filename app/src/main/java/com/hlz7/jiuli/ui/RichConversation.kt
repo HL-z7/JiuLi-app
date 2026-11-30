@@ -30,6 +30,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
@@ -48,6 +51,18 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val media = remember { ChatMedia.get(context) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(state.historyProfileKey, openId, lifecycleOwner) {
+        val options = SessionPreferences.get(context)
+        fun visible() { options.visibleSession = "${state.historyProfileKey}:$openId"; options.read(state.historyProfileKey, openId) }
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) visible()
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) visible()
+            if (event == Lifecycle.Event.ON_PAUSE) options.visibleSession = null
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer); options.visibleSession = null }
+    }
     val session = state.selected?.takeIf { it.id == openId }
     val config = state.configs.getOrNull(state.activeIndex) ?: state.configs.firstOrNull {
         runCatching { MessageIdentity.profileKey(it) }.getOrNull() == state.historyProfileKey
@@ -70,6 +85,7 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
     var expandedComposer by rememberSaveable { mutableStateOf(false) }
     var rawComposer by remember { mutableStateOf(false) }
     var groupDetails by remember { mutableStateOf(false) }
+    var chatSettings by remember { mutableStateOf(false) }
     var createForward by remember { mutableStateOf(false) }
     var fileUpload by remember { mutableStateOf<Pair<String, String>?>(null) }
     var voice by remember { mutableStateOf(false) }
@@ -195,6 +211,7 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
                 Box {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "会话功能") }
                     DropdownMenu(menu, { menu = false }) {
+                        DropdownMenuItem(text = { Text("聊天显示与交互设置") }, onClick = { menu = false; chatSettings = true })
                         if (session?.isGroup == true) DropdownMenuItem(text = { Text("群详情 · 成员与设置") }, onClick = { menu = false; groupDetails = true })
                         DropdownMenuItem(text = { Text("搜索聊天记录") }, onClick = { menu = false; tools = 0 })
                         DropdownMenuItem(text = { Text("图片、语音与文件") }, onClick = { menu = false; tools = 1 })
@@ -301,6 +318,7 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
     if (groupDetails && session != null) GroupDetailsSheet(session, config, state.historyProfileKey, controller, online, onClear,
         { tools = 2; groupDetails = false }, { tools = 3; groupDetails = false },
         { id, name -> profileTarget = id to name; groupDetails = false }) { groupDetails = false }
+    if (chatSettings) ChatSettingsDialog { chatSettings = false }
     if (createForward) ForwardDraftDialog(config?.selfId.orEmpty(), { createForward = false }) { nodes ->
         rawDraft = nodes.toString(2); rawComposer = true; createForward = false
     }

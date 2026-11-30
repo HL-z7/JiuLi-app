@@ -19,6 +19,9 @@ import androidx.compose.ui.unit.dp
 import com.hlz7.jiuli.runtime.*
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import androidx.compose.foundation.verticalScroll
 import java.net.URLEncoder
 
 private typealias PanelOperation = (String, suspend () -> Unit) -> Unit
@@ -27,27 +30,39 @@ private fun JSONArray?.rows(): List<JSONObject> = if (this == null) emptyList() 
 
 @Composable
 internal fun PluginInstallDialog(initial: String, local: Boolean, busy: Boolean, dismiss: () -> Unit,
-    install: (String, String, String, Boolean, PluginGitCredentials?) -> Unit) {
+    install: (String, String, String, Boolean, PluginGitCredentials?, String) -> Unit) {
     var url by remember { mutableStateOf(initial) }
     var name by remember { mutableStateOf(initial.trimEnd('/').substringAfterLast('/').removeSuffix(".git")) }
     var ref by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
     var token by remember { mutableStateOf("") }
     var replace by remember { mutableStateOf(false) }
+    var proxy by remember { mutableStateOf("") }
+    var proxied by remember { mutableStateOf(false) }
+    var branches by remember { mutableStateOf<List<String>>(emptyList()) }
+    var branchError by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
     AlertDialog(onDismissRequest = dismiss, title = { Text("安装插件") }, text = {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(if (local) "本机安装需要运行环境已安装，框架和终端处于停止状态。选择安装后会立即显示进度或错误。" else "交给所选面板安装，进度在市场任务列表中显示。", style = MaterialTheme.typography.bodySmall)
             OutlinedTextField(url, { url = it }, Modifier.fillMaxWidth(), label = { Text("HTTPS 仓库地址") }, maxLines = 2)
             OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("插件目录") }, singleLine = true)
             if (local) {
                 OutlinedTextField(ref, { ref = it }, Modifier.fillMaxWidth(), label = { Text("历史版本 / 标签（选填）") }, singleLine = true)
+                TextButton({ scope.launch { try { branches = PluginCatalog.branches(url); branchError = null }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (failure: Exception) { branchError = failure.message } } }) { Text("读取分支") }
+                Row(Modifier.horizontalScroll(rememberScrollState())) { branches.forEach { branch -> FilterChip(ref == branch, { ref = branch }, { Text(branch) }); Spacer(Modifier.width(5.dp)) } }
+                branchError?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                Row { FilterChip(!proxied, { proxied = false }, { Text("直连安装") }); Spacer(Modifier.width(8.dp)); FilterChip(proxied, { proxied = true }, { Text("代理安装") }) }
+                if (proxied) OutlinedTextField(proxy, { proxy = it }, Modifier.fillMaxWidth(), label = { Text("HTTPS GitHub仓库代理前缀") }, placeholder = { Text("https://你的代理/") })
                 OutlinedTextField(username, { username = it }, Modifier.fillMaxWidth(), label = { Text("私库用户名（选填）") }, singleLine = true)
                 OutlinedTextField(token, { token = it }, Modifier.fillMaxWidth(), label = { Text("私库密钥（本次使用）") }, singleLine = true, visualTransformation = PasswordVisualTransformation())
                 Row { Checkbox(replace, { replace = it }); Text("同名旧插件移到回收站，保留配置与数据", style = MaterialTheme.typography.bodySmall) }
             }
         }
     }, confirmButton = { TextButton({
-        install(url.trim(), name.trim(), ref.trim(), replace, if (token.isBlank()) null else PluginGitCredentials(username, token))
+        install(url.trim(), name.trim(), ref.trim(), replace, if (token.isBlank()) null else PluginGitCredentials(username, token), if (proxied) proxy.trim() else "")
     }, enabled = !busy && url.isNotBlank() && name.isNotBlank()) { Text("确认安装") } },
         dismissButton = { TextButton(dismiss) { Text("取消") } })
 }
@@ -77,9 +92,10 @@ internal fun FileTreePicker(paths: List<Pair<String, String>>, selected: String,
 }
 
 @Composable
-internal fun ConfigurationManagement(local: LocalManagement, api: PanelApi?, revision: Int, busy: Boolean,
+internal fun ConfigurationManagement(local: LocalManagement, remote: PanelApi?, revision: Int, busy: Boolean,
     run: PanelOperation, confirm: PanelOperation) {
     val context = LocalContext.current
+    val api = remote ?: remember { PanelApi.local(context) }
     val repository = remember { RuntimeFiles(context) }
     var entries by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var localFiles by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -97,7 +113,7 @@ internal fun ConfigurationManagement(local: LocalManagement, api: PanelApi?, rev
     var configOriginal by remember { mutableStateOf("") }
     var configRaw by remember { mutableStateOf("") }
     suspend fun load() {
-        if (api == null) localFiles = local.configurationFiles()
+        if (remote == null && framework) localFiles = local.configurationFiles()
         else if (framework) configFiles = api.call("/api/bot-config/files").optJSONArray("files").rows().map { it.optString("name", it.optString("path")) to it.getString("path") }
         else entries = api.call("/api/plugins-config/list").optJSONArray("plugins").rows()
     }
@@ -109,9 +125,9 @@ internal fun ConfigurationManagement(local: LocalManagement, api: PanelApi?, rev
             FilterChip(framework, { framework = true }, { Text("框架配置") })
         }
         Panel {
-            SectionHeading(if (framework) "框架配置文件" else "插件配置中心", if (api == null) "停止服务后编辑本机文件，保存时自动检查冲突并备份" else "使用 icqq-web 配置 Schema 与原始 JSON")
+            SectionHeading(if (framework) "框架配置文件" else "插件配置中心", if (remote == null) "本机锅巴配置 · 启动框架后自动读取guoba.support.js" else "服务端配置表单")
             OutlinedTextField(keyword, { keyword = it }, Modifier.fillMaxWidth(), label = { Text("搜索配置") }, singleLine = true)
-            if (api == null) FileTreePicker(localFiles.filter { (if (framework) it.startsWith("config/") else it.startsWith("plugins/")) && it.contains(keyword, true) }.map { it to it }, "", busy) { path ->
+            if (remote == null && framework) FileTreePicker(localFiles.filter { it.startsWith("config/") && it.contains(keyword, true) }.map { it to it }, "", busy) { path ->
                 context.startActivity(Intent(context, EditorActivity::class.java).putStringArrayListExtra("path", ArrayList(path.split('/'))).putExtra("shared", false))
             } else if (framework) FileTreePicker(configFiles, configPath, busy) { path ->
                 run("读取框架配置") {
@@ -127,6 +143,7 @@ internal fun ConfigurationManagement(local: LocalManagement, api: PanelApi?, rev
                         }
                         TextButton({
                             selected = plugin
+                            response = JSONObject(); draft = "{}"; original = "{}"
                             run("读取插件配置") {
                                 response = api.call("/api/plugins-config/${query(plugin.getString("name"))}")
                                 draft = (response.optJSONObject("data") ?: JSONObject()).toString(2); original = draft; jsonMode = false
@@ -179,6 +196,20 @@ internal fun ConfigurationManagement(local: LocalManagement, api: PanelApi?, rev
                                 Text(label, Modifier.weight(1f)); Switch(value as? Boolean ?: originalType, { enabled ->
                                     flat.put(key, enabled); draft = expandConfig(flat).toString(2)
                                 })
+                            } else if ((field?.optJSONObject("componentProps")?.optJSONArray("options")?.length() ?: 0) > 0) {
+                                Text(label, style = MaterialTheme.typography.titleSmall)
+                                val choices = field!!.getJSONObject("componentProps").getJSONArray("options")
+                                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    repeat(choices.length()) { index ->
+                                        val option = choices.optJSONObject(index)
+                                        val chosen = option?.opt("value") ?: choices.get(index)
+                                        val values = if (value is JSONArray) (0 until value.length()).map { value.get(it) } else listOf(value)
+                                        FilterChip(values.any { it.toString() == chosen.toString() }, {
+                                            flat.put(key, if (value is JSONArray) JSONArray(if (values.any { it.toString() == chosen.toString() }) values.filterNot { it.toString() == chosen.toString() } else values + chosen) else chosen)
+                                            draft = expandConfig(flat).toString(2)
+                                        }, { Text(option?.optString("label")?.ifBlank { chosen.toString() } ?: chosen.toString()) })
+                                    }
+                                }
                             } else OutlinedTextField(fieldDrafts[key] ?: if (value == null || value == JSONObject.NULL) "" else value.toString(), { text ->
                                 fieldDrafts[key] = text
                                 try {
@@ -246,7 +277,7 @@ private fun configFields(nodes: JSONArray?): List<JSONObject> = nodes.rows().fla
 }
 
 @Composable
-internal fun SandboxManagement(api: PanelApi?, busy: Boolean, run: PanelOperation, confirm: PanelOperation) {
+internal fun SandboxManagement(api: PanelApi, busy: Boolean, run: PanelOperation, confirm: PanelOperation) {
     var rules by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var keyword by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
@@ -262,9 +293,8 @@ internal fun SandboxManagement(api: PanelApi?, busy: Boolean, run: PanelOperatio
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Panel {
             SectionHeading("插件沙盒", "模拟消息 · 规则匹配 · 捕获回复与执行日志")
-            if (api == null) Text("请选择上方已连接的 icqq-web 面板。沙盒需要服务端已加载插件；本机未启动框架时无法模拟真实插件。插件安装本身不需要启动框架。")
-            else {
-                Text("沙盒会运行服务端插件代码，它不是操作系统安全隔离。请只测试可信插件，运行前会再次确认。", style = MaterialTheme.typography.bodySmall)
+            run {
+                Text("本机使用App内置框架桥接，无需安装面板插件；本机或远程框架需已启动。沙盒会执行插件代码，运行前请确认。", style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(message, { message = it }, Modifier.fillMaxWidth(), minLines = 3, label = { Text("模拟消息 / 指令") })
                 Row {
                     FilterChip(groupMode, { groupMode = true }, { Text("群聊") }); Spacer(Modifier.width(8.dp))
@@ -293,7 +323,7 @@ internal fun SandboxManagement(api: PanelApi?, busy: Boolean, run: PanelOperatio
                 }
             }
         }
-        if (api != null) Panel {
+        Panel {
             SectionHeading("插件规则", "${rules.size} 个已加载插件")
             TextButton({ run("读取插件规则") { rules = api.call("/api/sandbox/rules").optJSONArray("plugins").rows() } }, enabled = !busy) { Text("读取 / 刷新规则") }
             OutlinedTextField(keyword, { keyword = it }, Modifier.fillMaxWidth(), label = { Text("搜索插件和规则") }, singleLine = true)

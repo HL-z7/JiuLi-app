@@ -51,6 +51,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
       - name: Verify release automation
         run: python3 -m unittest discover -s scripts/tests -v
+      - name: Verify local framework bridge
+        run: node --test scripts/tests/app-bridge.test.mjs
       - name: Build and check
         run: bash ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest --console=plain --max-workers=2
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

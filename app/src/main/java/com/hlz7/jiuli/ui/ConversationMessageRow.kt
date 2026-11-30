@@ -17,6 +17,10 @@ import androidx.compose.ui.unit.dp
 import com.hlz7.jiuli.protocol.*
 import org.json.JSONObject
 import kotlin.math.roundToInt
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
+import org.json.JSONArray
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -25,6 +29,16 @@ internal fun ConversationMessageRow(message: MessageEnvelope, previous: MessageE
     checked: Boolean, toggle: () -> Unit, menu: () -> Unit, reply: () -> Unit,
     profile: () -> Unit, mention: () -> Unit, jump: (String) -> Unit, modifier: Modifier = Modifier) {
     val raw = remember(message.rawJson) { runCatching { JSONObject(message.rawJson) }.getOrDefault(JSONObject()) }
+    val context = LocalContext.current
+    val options = remember { SessionPreferences.get(context) }
+    val revision by options.revision.collectAsStateWithLifecycle()
+    val repeatEnabled = remember(revision) { options.option("repeat") }
+    val timeEnabled = remember(revision) { options.option("time") }
+    val badges = remember(revision) { options.option("roles") }
+    val swipeEnabled = remember(revision) { options.option("swipe") }
+    val scope = rememberCoroutineScope()
+    var repeatBusy by remember { mutableStateOf(false) }
+    var repeatError by remember { mutableStateOf<String?>(null) }
     val sender = raw.optJSONObject("sender")
     val role = raw.optString("role").ifBlank { sender?.optString("role").orEmpty() }
     val title = raw.optString("title").ifBlank { sender?.optString("title").orEmpty() }
@@ -39,8 +53,8 @@ internal fun ConversationMessageRow(message: MessageEnvelope, previous: MessageE
     var swipe by remember(message.id) { mutableFloatStateOf(0f) }
     val mine = message.isOutgoing
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (previous == null || message.timestamp - previous.timestamp > 300_000 ||
-            formatTime(previous.timestamp, "yyyy-MM-dd") != formatTime(message.timestamp, "yyyy-MM-dd")) {
+        if (timeEnabled && (previous == null || message.timestamp - previous.timestamp > 300_000 ||
+            formatTime(previous.timestamp, "yyyy-MM-dd") != formatTime(message.timestamp, "yyyy-MM-dd"))) {
             Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
                 Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .8f)) {
                     Text(formatTime(message.timestamp, "MM-dd HH:mm"), Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
@@ -52,7 +66,7 @@ internal fun ConversationMessageRow(message: MessageEnvelope, previous: MessageE
             Text(message.text, Modifier.fillMaxWidth().padding(8.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else Row(Modifier.fillMaxWidth().offset { IntOffset(swipe.roundToInt(), 0) }.then(
-            if (online && !selecting) Modifier.draggable(rememberDraggableState { swipe = (swipe + it).coerceIn(-limit, limit) },
+            if (online && !selecting && swipeEnabled) Modifier.draggable(rememberDraggableState { swipe = (swipe + it).coerceIn(-limit, limit) },
                 Orientation.Horizontal, onDragStopped = { if (swipe > limit * .65f) reply(); swipe = 0f }) else Modifier),
             horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start, verticalAlignment = Alignment.Top) {
             if (selecting) Checkbox(checked, { toggle() })
@@ -66,8 +80,8 @@ internal fun ConversationMessageRow(message: MessageEnvelope, previous: MessageE
                 if (!mine) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text(message.senderName.ifBlank { message.senderId }, Modifier.weight(1f, fill = false).combinedClickable(onClick = profile),
                         maxLines = 1, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (roleLabel.isNotBlank()) IdentityBadge(roleLabel)
-                    if (title.isNotBlank()) IdentityBadge(title.take(16))
+                    if (badges && roleLabel.isNotBlank()) IdentityBadge(roleLabel)
+                    if (badges && title.isNotBlank()) IdentityBadge(title.take(16))
                 }
                 Surface(color = when { checked -> MaterialTheme.colorScheme.secondaryContainer
                     mine -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = .96f)
@@ -84,7 +98,25 @@ internal fun ConversationMessageRow(message: MessageEnvelope, previous: MessageE
                         RichMessageContent(message, config, controller, online, hideReply = true)
                     }
                 }
-                if (mine) Text(formatTime(message.timestamp), style = MaterialTheme.typography.labelSmall,
+                if (online && !selecting && repeatEnabled) TextButton(onClick = {
+                    val expected = config?.let(MessageIdentity::profileKey)
+                    scope.launch {
+                        repeatBusy = true
+                        try {
+                            val media = ChatMedia.get(context)
+                            val content = JSONArray()
+                            MessageContent.parts(message).filter { it.type != "reply" }.forEach { part ->
+                                content.put(if (part.type == "image" && part.value("_app_local").isNotBlank()) media.imageSegment(part.value("_app_local"))
+                                    else JSONObject().put("type", part.type).put("data", part.data))
+                            }
+                            controller.sendSegments(content, session, expected)
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                        catch (failure: Exception) { repeatError = failure.message }
+                        finally { repeatBusy = false }
+                    }
+                }, enabled = !repeatBusy, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp), modifier = Modifier.height(26.dp)) { Text("+1", style = MaterialTheme.typography.labelSmall) }
+                repeatError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
+                if (mine && timeEnabled) Text(formatTime(message.timestamp), style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (mine) {

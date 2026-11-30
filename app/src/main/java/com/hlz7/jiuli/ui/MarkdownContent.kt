@@ -72,14 +72,15 @@ internal fun MarkdownContent(source: String, copy: (String) -> Unit, fontSize: I
                         fontFamily = FontFamily.Monospace, fontSize = (fontSize - 1).sp, lineHeight = (fontSize + 7).sp) }
                 }
             }
-            is MarkdownBlock.Table -> Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, scheme.outlineVariant), color = scheme.surface.copy(alpha = .85f)) {
-                Column(Modifier.horizontalScroll(rememberScrollState())) {
+            is MarkdownBlock.Table -> BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val count = block.header.size.coerceAtLeast(1)
+                val cellWidth = if (count <= 3) maxWidth / count else 150.dp
+                Column(if (count <= 3) Modifier.fillMaxWidth() else Modifier.horizontalScroll(rememberScrollState())) {
                     val count = block.header.size
                     (listOf(block.header) + block.rows).forEachIndexed { rowIndex, row ->
-                        Row(Modifier.background(if (rowIndex == 0) scheme.primaryContainer.copy(alpha = .45f) else if (rowIndex % 2 == 0) scheme.surfaceContainerLow else Color.Transparent)) {
+                        Row(Modifier.background(if (rowIndex == 0) scheme.onSurface.copy(alpha = .045f) else Color.Transparent)) {
                             repeat(count) { column ->
-                                Box(Modifier.widthIn(min = 120.dp, max = 240.dp).width(176.dp).padding(10.dp)) {
+                                Box(Modifier.width(cellWidth).padding(horizontal = 8.dp, vertical = 8.dp)) {
                                     inline(row.getOrNull(column).orEmpty(), bold = rowIndex == 0, align = when (block.alignment.getOrNull(column)) { 0 -> TextAlign.Center; 1 -> TextAlign.End; else -> TextAlign.Start })
                                 }
                             }

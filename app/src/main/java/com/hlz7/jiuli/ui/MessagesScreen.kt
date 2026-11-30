@@ -195,6 +195,8 @@ private fun SessionList(state: ProtocolUiState, controller: ProtocolController, 
                             if (appearance.showPreviews) Text(session.lastMessage.take(160).ifBlank { session.id.substringAfter(':') },
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
+                        val unread = options.unread(state.historyProfileKey, session.id)
+                        if (unread > 0) Badge(containerColor = MaterialTheme.colorScheme.error) { Text(if (unread > 99) "99+" else unread.toString()) }
                         if (options.pinned(state.historyProfileKey, session.id)) Icon(Icons.Rounded.PushPin, "已置顶", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
                     }
                 }

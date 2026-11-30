@@ -139,7 +139,8 @@ fun ProtocolEditor(initial: ProtocolConfig?, controller: ProtocolController, ind
                 OutlinedTextField(selfId, { selfId = it }, Modifier.fillMaxWidth(), enabled = !saving,
                     label = { Text("机器人 QQ 号") }, supportingText = { Text(if (kind == ProtocolKind.ICQQ_WEB) "请读取服务端实际账号后选择，勿填写示例号码" else "用于按账号隔离本机消息记录") },
                     singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), shape = RoundedCornerShape(13.dp))
-                if (kind == ProtocolKind.ICQQ_WEB) {
+                if (kind != ProtocolKind.ICQQ_WEB) TextButton(onClick = { base = "http://127.0.0.1:3000"; ws = "ws://127.0.0.1:3001"; allowHttp = true; allowPublic = false }) { Text("填入本机 OneBot 常用地址（端口可修改）") }
+                run {
                     OutlinedButton(onClick = { scope.launch {
                         discovering = true; error = null
                         try {

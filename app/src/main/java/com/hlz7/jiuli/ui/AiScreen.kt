@@ -223,7 +223,13 @@ fun AiScreen(protocols: ProtocolController, onNavigate: (String) -> Unit) {
             val speed = statistics.tokensPerSecond?.let { "%.0f tok/s".format(it) } ?: "—"
             Text("${statistics.turns}轮 · ${statistics.tools}工具 · $total · 缓存 $cache · $speed",
                 Modifier.weight(1f).horizontalScroll(rememberScrollState()), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Icon(Icons.Rounded.QueryStats, "查看上下文与用量", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary)
+            val usedCharacters = remember(shownMessages) { AiHistory.bounded(JSONArray(shownMessages), archive.settings.contextCharacters).toString().length }
+            val fraction = (usedCharacters.toFloat() / archive.settings.contextCharacters).coerceIn(0f, 1f)
+            Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxSize(), strokeWidth = 2.dp,
+                    trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .4f))
+                Text("${(fraction * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
+            }
         }
         AiComposer(draft, { draft = it }, workspace.name, workspace.permission ?: archive.settings.permission,
             state.busy, !state.loading, send = {
