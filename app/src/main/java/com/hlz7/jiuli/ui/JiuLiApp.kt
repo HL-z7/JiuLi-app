@@ -80,6 +80,16 @@ fun JiuLiApp(runtime: RuntimeManager, protocols: ProtocolController, appearance:
     val state by remember(runtime, page) { runtime.state.map { if (page == Page.ENV) it else it.copy(logs = emptyList()) }.distinctUntilChanged() }.collectAsStateWithLifecycle(initialValue = initialRuntime)
     val protocolState by protocols.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val updates = remember(context) { com.hlz7.jiuli.runtime.AppUpdates.get(context) }
+    val update by updates.state.collectAsStateWithLifecycle()
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(updates, lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_START) updates.check()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val view = LocalView.current
     val dark = LocalDarkTheme.current
     SideEffect {
@@ -164,7 +174,7 @@ fun JiuLiApp(runtime: RuntimeManager, protocols: ProtocolController, appearance:
                 }) {
                 Page.entries.forEach { item ->
                     NavigationRailItem(selected = page == item, onClick = { navigate(item) },
-                        icon = { Icon(item.icon, item.title, Modifier.size(22.dp)) }, label = { Text(item.title) },
+                        icon = { NavigationGlyph(item, update.unread) }, label = { Text(item.title) },
                         modifier = Modifier.height(58.dp))
                 }
             }
@@ -229,12 +239,12 @@ fun JiuLiApp(runtime: RuntimeManager, protocols: ProtocolController, appearance:
                         }
                     }
                     if (showNavigation) Box(Modifier.align(Alignment.BottomCenter)) {
-                        if (appearance.design == ThemeDesign.WARM) WarmNavigation(page, ::navigate)
+                        if (appearance.design == ThemeDesign.WARM) WarmNavigation(page, ::navigate, update.unread)
                         else if (glass) CompositionLocalProvider(com.hlz7.jiuli.ui.glass.LocalGlassSource provides navigationSource) {
-                            GlassBottomBar(Page.entries.map { GlassNavItem(it.title, it.icon) }, page.ordinal, { navigate(Page.entries[it]) })
+                            GlassBottomBar(Page.entries.map { GlassNavItem(it.title, it.icon, it == Page.SETTINGS && update.unread) }, page.ordinal, { navigate(Page.entries[it]) })
                         } else NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                             Page.entries.forEach { item -> NavigationBarItem(page == item, { navigate(item) },
-                                icon = { Icon(item.icon, null, Modifier.size(22.dp)) }, label = { Text(item.title) }) }
+                                icon = { NavigationGlyph(item, update.unread) }, label = { Text(item.title) }) }
                         }
                     }
                 }

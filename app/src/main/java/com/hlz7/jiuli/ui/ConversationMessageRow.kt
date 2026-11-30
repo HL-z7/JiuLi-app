@@ -2,6 +2,10 @@ package com.hlz7.jiuli.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -47,10 +51,15 @@ internal fun ConversationMessageRow(message: MessageEnvelope, previous: MessageE
     val quoteId = remember(message.rawJson) { MessageContent.parts(message).firstOrNull { it.type == "reply" }?.value("id")
         .orEmpty().ifBlank { raw.optString("ref_msg_idx") } }
     val quoted = all.firstOrNull { it.id == quoteId }
-    val quoteText = quoted?.let { "${it.senderName}：${it.text}" } ?: raw.optString("ref_text")
+    val summary = raw.optJSONObject("ref_summary")
+    val quoteText = quoted?.let { "${it.senderName}：${it.text}" }
+        ?: summary?.let { "${it.optString("nickname")}: ${it.optString("summary")}".trimStart(':', ' ') }
+        ?: raw.optString("ref_text").ifBlank { raw.opt("ref_summary") as? String ?: "" }
     val density = LocalDensity.current
     val limit = with(density) { 68.dp.toPx() }
     var swipe by remember(message.id) { mutableFloatStateOf(0f) }
+    var dragging by remember(message.id) { mutableStateOf(false) }
+    val swipeReturn by animateFloatAsState(swipe, tween(if (dragging) 0 else motionDuration(180)), label = "reply-return")
     val mine = message.isOutgoing
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (timeEnabled && (previous == null || message.timestamp - previous.timestamp > 300_000 ||
@@ -65,9 +74,20 @@ internal fun ConversationMessageRow(message: MessageEnvelope, previous: MessageE
         if (raw.optBoolean("_app_notice") || raw.optBoolean("is_notice")) {
             Text(message.text, Modifier.fillMaxWidth().padding(8.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else Row(Modifier.fillMaxWidth().offset { IntOffset(swipe.roundToInt(), 0) }.then(
+        } else Box(Modifier.fillMaxWidth()) {
+            if (kotlin.math.abs(swipe) > limit * .22f) Surface(
+                modifier = Modifier.align(if (swipe > 0) Alignment.CenterStart else Alignment.CenterEnd).padding(horizontal = 6.dp),
+                shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.secondaryContainer, border = surfaceOutline(.4f)) {
+                Icon(Icons.AutoMirrored.Rounded.Reply, "滑动引用", Modifier.padding(8.dp).size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer)
+            }
+            Row(Modifier.fillMaxWidth().offset { IntOffset(swipeReturn.roundToInt(), 0) }.then(
             if (online && !selecting && swipeEnabled) Modifier.draggable(rememberDraggableState { swipe = (swipe + it).coerceIn(-limit, limit) },
-                Orientation.Horizontal, onDragStopped = { if (swipe > limit * .65f) reply(); swipe = 0f }) else Modifier),
+                Orientation.Horizontal, onDragStarted = { dragging = true }, onDragStopped = {
+                    if (kotlin.math.abs(swipe) > limit * .65f) reply()
+                    dragging = false
+                    swipe = 0f
+                }) else Modifier),
             horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start, verticalAlignment = Alignment.Top) {
             if (selecting) Checkbox(checked, { toggle() })
             if (!mine) {
@@ -86,14 +106,19 @@ internal fun ConversationMessageRow(message: MessageEnvelope, previous: MessageE
                 Surface(color = when { checked -> MaterialTheme.colorScheme.secondaryContainer
                     mine -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = .96f)
                     else -> MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = .96f) },
-                    shape = if (mine) RoundedCornerShape(18.dp, 5.dp, 18.dp, 18.dp) else RoundedCornerShape(5.dp, 18.dp, 18.dp, 18.dp),
+                    shape = if (mine) RoundedCornerShape(19.dp, 9.dp, 19.dp, 19.dp) else RoundedCornerShape(9.dp, 19.dp, 19.dp, 19.dp),
+                    border = surfaceOutline(if (checked) .9f else .62f),
                     modifier = Modifier.combinedClickable(onClick = { if (selecting) toggle() }, onLongClick = menu)) {
                     Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (quoteId.isNotBlank() || quoteText.isNotBlank()) Surface(
                             onClick = { if (quoteId.isNotBlank()) jump(quoteId) },
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .8f), shape = RoundedCornerShape(8.dp)) {
-                            Text(quoteText.ifBlank { "引用消息 #$quoteId" }, Modifier.padding(8.dp), maxLines = 3,
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest, shape = RoundedCornerShape(12.dp),
+                            border = surfaceOutline(.78f)) {
+                            Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                Icon(Icons.AutoMirrored.Rounded.Reply, "引用消息", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary)
+                                Text(quoteText.ifBlank { "引用消息 #$quoteId" }, maxLines = 3,
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                         RichMessageContent(message, config, controller, online, hideReply = true)
                     }
@@ -123,6 +148,7 @@ internal fun ConversationMessageRow(message: MessageEnvelope, previous: MessageE
                 Spacer(Modifier.width(8.dp))
                 QqAvatar(message.senderId.ifBlank { config?.selfId.orEmpty() }, "我", config, provided = avatar, online = online, click = profile)
             }
+        }
         }
     }
 }

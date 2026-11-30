@@ -159,7 +159,7 @@ fun AiScreen(protocols: ProtocolController, onNavigate: (String) -> Unit) {
                         }
                         listOf("检查框架启动失败的原因，先不要修改文件", "看看插件有哪些缺失依赖，给我修复方案", "我想修改背景和主题，帮我找到配置入口").forEach { prompt ->
                             Surface(onClick = { draft = prompt }, shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surface.copy(alpha = .5f), modifier = Modifier.fillMaxWidth()) {
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = .86f), modifier = Modifier.fillMaxWidth(), border = surfaceOutline()) {
                                 Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Text(prompt, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                                     Icon(Icons.Rounded.NorthWest, null, Modifier.size(16.dp))
@@ -174,7 +174,8 @@ fun AiScreen(protocols: ProtocolController, onNavigate: (String) -> Unit) {
                     val text = row.optString("content").takeUnless { it == "null" }.orEmpty()
                     when (role) {
                         "user" -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-                            Surface(shape = RoundedCornerShape(20.dp, 20.dp, 4.dp, 20.dp), color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = .8f),
+                            Surface(shape = RoundedCornerShape(20.dp, 20.dp, 10.dp, 20.dp), color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = .9f),
+                                border = surfaceOutline(.5f),
                                 modifier = Modifier.widthIn(max = 340.dp)) { SelectionContainer { Text(text, Modifier.padding(14.dp)) } }
                         }
                         "assistant" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -363,7 +364,7 @@ private fun AiToolRow(call: JSONObject, result: String, copy: (String) -> Unit) 
     var expanded by remember(call.optString("id")) { mutableStateOf(false) }
     val fn = call.getJSONObject("function")
     val title = AiTools.specs.firstOrNull { it.name == fn.optString("name") }?.title ?: fn.optString("name")
-    Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .45f)) {
+    Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .8f), border = surfaceOutline(.46f)) {
         Column {
             TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) {
                 Icon(Icons.Rounded.BuildCircle, null, Modifier.size(16.dp)); Spacer(Modifier.width(8.dp))
@@ -410,7 +411,7 @@ private fun AiThinking(thought: String) {
 private fun KnowledgeDialog(dismiss: () -> Unit, navigate: (String) -> Unit) {
     var query by remember { mutableStateOf("") }
     Dialog(dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { Column(Modifier.safeDrawingPadding()) {
+        Surface(Modifier.fillMaxSize().then(entranceMotion("knowledge", panel = true)), color = MaterialTheme.colorScheme.background) { Column(Modifier.safeDrawingPadding()) {
             WorkspaceHeader("功能知识树", "${AiKnowledge.nodes.size} 个知识节点") { IconButton(dismiss) { Icon(Icons.Rounded.Close, "关闭知识树") } }
             OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(16.dp), placeholder = { Text("搜索功能、配置或故障") }, singleLine = true)
             LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {

@@ -47,7 +47,8 @@ internal fun ChatAlbumPanel(online: Boolean, systemPicker: () -> Unit, attach: (
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { error = failure.message }
     }
-    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
+    Surface(Modifier.fillMaxWidth().padding(8.dp), shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow, border = surfaceOutline()) {
         Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row {
                 Text("相册 · 最多选9张", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)

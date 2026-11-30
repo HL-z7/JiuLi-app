@@ -34,6 +34,9 @@ import kotlinx.coroutines.flow.StateFlow
 
 enum class ThemeMode(val label: String) { SYSTEM("跟随系统"), LIGHT("浅色"), DARK("深色") }
 enum class ThemeDesign(val label: String) { GLASS("液态玻璃"), WARM("暖纸工作台") }
+enum class MotionLevel(val label: String, val speed: Float, val travel: Float) {
+    OFF("关闭", 0f, 0f), SUBTLE("轻柔", .72f, .5f), STANDARD("标准", 1f, 1f), EXPRESSIVE("明显", 1.4f, 1.65f)
+}
 data class Appearance(val theme: ThemeMode = ThemeMode.SYSTEM, val reduceMotion: Boolean = false,
     val glassEnabled: Boolean = true, val accentArgb: Long = 0xFF5261C9,
     val glassOpacity: Float = 0.50f, val blurRadius: Float = 18f,
@@ -42,7 +45,8 @@ data class Appearance(val theme: ThemeMode = ThemeMode.SYSTEM, val reduceMotion:
     val compactLists: Boolean = true, val showAvatars: Boolean = true, val showPreviews: Boolean = true,
     val chatFontSize: Int = 14, val editorFontSize: Int = 14, val terminalFontSize: Int = 14,
     val editorWrap: Boolean = true, val editorTabSize: Int = 2,
-    val splashEnabled: Boolean = true, val splashBackgroundName: String? = null, val design: ThemeDesign = ThemeDesign.GLASS)
+    val splashEnabled: Boolean = true, val splashBackgroundName: String? = null, val design: ThemeDesign = ThemeDesign.GLASS,
+    val motion: MotionLevel = MotionLevel.STANDARD)
 
 class AppearancePreferences(context: Context) {
     private val preferences = context.applicationContext.getSharedPreferences("appearance", Context.MODE_PRIVATE)
@@ -62,7 +66,8 @@ class AppearancePreferences(context: Context) {
         showPreviews = preferences.getBoolean("showPreviews", true),
         chatFontSize = preferences.getInt("chatFontSize", 14).coerceIn(12, 20),
         editorFontSize = preferences.getInt("editorFontSize", 14).coerceIn(11, 22),
-        terminalFontSize = preferences.getInt("terminalFontSize", 14).coerceIn(11, 22),
+        terminalFontSize = preferences.getInt("terminalFontSize", 14).coerceIn(8, 28),
+        motion = runCatching { MotionLevel.valueOf(preferences.getString("motion", "STANDARD")!!) }.getOrDefault(MotionLevel.STANDARD),
         editorWrap = preferences.getBoolean("editorWrap", true),
         editorTabSize = preferences.getInt("editorTabSize", 2).coerceIn(2, 8),
         splashEnabled = preferences.getBoolean("splashEnabled", true),
@@ -85,7 +90,7 @@ class AppearancePreferences(context: Context) {
             .putInt("editorFontSize", value.editorFontSize).putInt("terminalFontSize", value.terminalFontSize)
             .putBoolean("editorWrap", value.editorWrap).putInt("editorTabSize", value.editorTabSize)
             .putBoolean("splashEnabled", value.splashEnabled).putString("splashBackgroundName", value.splashBackgroundName)
-            .putString("design", value.design.name).apply()
+            .putString("design", value.design.name).putString("motion", value.motion.name).apply()
         mutable.value = value
     }
 }
@@ -97,7 +102,7 @@ val LocalBackdropEnabled = staticCompositionLocalOf { false }
 val LocalAppearance = staticCompositionLocalOf { Appearance() }
 
 @Composable
-fun motionDuration(milliseconds: Int): Int = if (LocalMotionEnabled.current) milliseconds else 0
+fun motionDuration(milliseconds: Int): Int = if (LocalMotionEnabled.current) (milliseconds * LocalAppearance.current.motion.speed).toInt() else 0
 
 @Composable
 fun JiuLiTheme(appearance: Appearance, content: @Composable () -> Unit) {
@@ -117,7 +122,8 @@ fun JiuLiTheme(appearance: Appearance, content: @Composable () -> Unit) {
             fallbackOpacity = 0.98f, blurRadius = appearance.blurRadius.dp, blurCards = appearance.blurCards,
             floatDistance = 0.dp, gap = 4.dp, outerMargin = 10.dp, iconSize = 20.dp)
     }
-    CompositionLocalProvider(LocalMotionEnabled provides !appearance.reduceMotion, LocalDarkTheme provides dark,
+    val motionEnabled = !appearance.reduceMotion && appearance.motion != MotionLevel.OFF
+    CompositionLocalProvider(LocalMotionEnabled provides motionEnabled, LocalDarkTheme provides dark,
         LocalGlassEnabled provides glass, LocalBackdropEnabled provides backdrop, LocalAppearance provides appearance) {
         MaterialTheme(
             colorScheme = (if (appearance.design == ThemeDesign.WARM) warmColors(dark) else if (dark) neutralDark() else neutralLight()).let { it.copy(primary = accent,
@@ -136,7 +142,7 @@ fun JiuLiTheme(appearance: Appearance, content: @Composable () -> Unit) {
             ),
             content = {
                 if (backdrop && appearance.design == ThemeDesign.GLASS) LiquidGlassTheme(darkTheme = dark, accent = accent, tokens = tokens,
-                    motionEnabled = !appearance.reduceMotion && appearance.glassEnabled, animateBackground = appearance.animateBackground, blurEnabled = appearance.glassEnabled && appearance.blurRadius > 0f, backgroundLayer = {
+                    motionEnabled = motionEnabled && appearance.glassEnabled, animateBackground = appearance.animateBackground, blurEnabled = appearance.glassEnabled && appearance.blurRadius > 0f, backgroundLayer = {
                         val name = appearance.backgroundName
                         if (name != null && name.matches(Regex("[a-fA-F0-9-]+\\.jpg"))) {
                             AsyncImage(model = ImageRequest.Builder(context).data(File(context.filesDir, "backgrounds/$name")).size(1600, 3000).build(),

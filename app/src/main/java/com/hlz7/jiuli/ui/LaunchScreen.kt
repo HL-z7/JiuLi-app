@@ -28,7 +28,7 @@ import kotlinx.coroutines.delay
 /** Single overlay. The app composes once beneath it, so the exit does not rebuild navigation or WebViews. */
 @Composable
 fun LaunchTransition(appearance: Appearance, content: @Composable () -> Unit) {
-    var visible by rememberSaveable { mutableStateOf(appearance.splashEnabled && !appearance.reduceMotion) }
+    var visible by rememberSaveable { mutableStateOf(appearance.splashEnabled && !appearance.reduceMotion && appearance.motion != MotionLevel.OFF) }
     Box(Modifier.fillMaxSize()) {
         content()
         if (visible) LaunchArtwork(appearance) { visible = false }
@@ -41,9 +41,9 @@ internal fun LaunchArtwork(appearance: Appearance, finished: () -> Unit) {
     val enter = remember { Animatable(if (appearance.reduceMotion) 1f else 0f) }
     val exit = remember { Animatable(1f) }
     LaunchedEffect(Unit) {
-        enter.animateTo(1f, tween(if (appearance.reduceMotion) 0 else 360))
+        enter.animateTo(1f, tween(if (appearance.reduceMotion) 0 else (360 * appearance.motion.speed).toInt()))
         delay(if (appearance.reduceMotion) 100 else 320)
-        exit.animateTo(0f, tween(if (appearance.reduceMotion) 0 else 240))
+        exit.animateTo(0f, tween(if (appearance.reduceMotion) 0 else (240 * appearance.motion.speed).toInt()))
         finished()
     }
     Box(Modifier.fillMaxSize().graphicsLayer { alpha = exit.value }.background(

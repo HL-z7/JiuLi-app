@@ -84,7 +84,8 @@ fun ManagementScreen(runtime: RuntimeManager, protocols: ProtocolController, ini
     BackHandler { if (!busy) onDismiss() }
     CompositionLocalProvider(LocalManagementFeedback provides ManagementFeedback(busy, error, result)) {
     Dialog(onDismissRequest = { if (!busy) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        DialogSystemBars()
+        Surface(Modifier.fillMaxSize().then(entranceMotion("management", panel = true)), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(
                 MaterialTheme.colorScheme.primaryContainer.copy(alpha = .5f), MaterialTheme.colorScheme.background,
                 MaterialTheme.colorScheme.surfaceContainerLow))).windowInsetsPadding(WindowInsets.safeDrawing)) {
@@ -138,9 +139,9 @@ fun ManagementScreen(runtime: RuntimeManager, protocols: ProtocolController, ini
                 result?.takeIf { busy }?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                     color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall) }
                 key(target, tab) {
-                    if (tab == ManagementTab.PLUGINS) Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)) {
+                    if (tab == ManagementTab.PLUGINS) Box(Modifier.weight(1f).fillMaxWidth().then(entranceMotion(tab)).padding(horizontal = 16.dp)) {
                         PluginManagement(local, api, revision, busy, run, confirm)
-                    } else LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    } else LazyColumn(Modifier.weight(1f).then(entranceMotion(tab)), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         item {
                             when (tab) {
                                 ManagementTab.OVERVIEW -> ManagementDashboard(runtime, api, revision, run)
