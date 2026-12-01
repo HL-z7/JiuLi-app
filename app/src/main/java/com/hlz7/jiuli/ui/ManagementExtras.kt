@@ -30,15 +30,17 @@ private fun JSONArray?.rows(): List<JSONObject> = if (this == null) emptyList() 
 
 @Composable
 internal fun PluginInstallDialog(initial: String, local: Boolean, busy: Boolean, dismiss: () -> Unit,
-    install: (String, String, String, Boolean, PluginGitCredentials?, String) -> Unit) {
+    install: (String, String, String, Boolean, PluginGitCredentials?, String?) -> Unit) {
     var url by remember { mutableStateOf(initial) }
     var name by remember { mutableStateOf(initial.trimEnd('/').substringAfterLast('/').removeSuffix(".git")) }
     var ref by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
     var token by remember { mutableStateOf("") }
     var replace by remember { mutableStateOf(false) }
-    var proxy by remember { mutableStateOf("") }
-    var proxied by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val acceleration = remember(context) { GitHubDownloadProxy(context) }
+    var proxy by remember { mutableStateOf(acceleration.address) }
+    var route by remember { mutableIntStateOf(0) }
     var branches by remember { mutableStateOf<List<String>>(emptyList()) }
     var branchError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -49,20 +51,24 @@ internal fun PluginInstallDialog(initial: String, local: Boolean, busy: Boolean,
             OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("插件目录") }, singleLine = true)
             if (local) {
                 OutlinedTextField(ref, { ref = it }, Modifier.fillMaxWidth(), label = { Text("历史版本 / 标签（选填）") }, singleLine = true)
-                TextButton({ scope.launch { try { branches = PluginCatalog.branches(url); branchError = null }
+                TextButton({ scope.launch { try { branches = PluginCatalog.branches(context, url); branchError = null }
                     catch (cancelled: CancellationException) { throw cancelled }
                     catch (failure: Exception) { branchError = failure.message } } }) { Text("读取分支") }
                 Row(Modifier.horizontalScroll(rememberScrollState())) { branches.forEach { branch -> FilterChip(ref == branch, { ref = branch }, { Text(branch) }); Spacer(Modifier.width(5.dp)) } }
                 branchError?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                Row { FilterChip(!proxied, { proxied = false }, { Text("直连安装") }); Spacer(Modifier.width(8.dp)); FilterChip(proxied, { proxied = true }, { Text("代理安装") }) }
-                if (proxied) OutlinedTextField(proxy, { proxy = it }, Modifier.fillMaxWidth(), label = { Text("HTTPS GitHub仓库代理前缀") }, placeholder = { Text("https://你的代理/") })
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(if (acceleration.enabled) "自动加速" else "跟随设置", "直连", "指定代理").forEachIndexed { index, label ->
+                        FilterChip(route == index, { route = index }, { Text(label) })
+                    }
+                }
+                if (route == 2) OutlinedTextField(proxy, { proxy = it }, Modifier.fillMaxWidth(), label = { Text("HTTPS GitHub仓库代理前缀") }, placeholder = { Text("https://你的代理/") })
                 OutlinedTextField(username, { username = it }, Modifier.fillMaxWidth(), label = { Text("私库用户名（选填）") }, singleLine = true)
                 OutlinedTextField(token, { token = it }, Modifier.fillMaxWidth(), label = { Text("私库密钥（本次使用）") }, singleLine = true, visualTransformation = PasswordVisualTransformation())
                 Row { Checkbox(replace, { replace = it }); Text("同名旧插件移到回收站，保留配置与数据", style = MaterialTheme.typography.bodySmall) }
             }
         }
     }, confirmButton = { TextButton({
-        install(url.trim(), name.trim(), ref.trim(), replace, if (token.isBlank()) null else PluginGitCredentials(username, token), if (proxied) proxy.trim() else "")
+        install(url.trim(), name.trim(), ref.trim(), replace, if (token.isBlank()) null else PluginGitCredentials(username, token), when (route) { 1 -> ""; 2 -> proxy.trim(); else -> null })
     }, enabled = !busy && url.isNotBlank() && name.isNotBlank()) { Text("确认安装") } },
         dismissButton = { TextButton(dismiss) { Text("取消") } })
 }

@@ -180,9 +180,7 @@ fun GlassBottomBar(items: List<GlassNavItem>, selectedIndex: Int, onSelect: (Int
                 Column(Modifier.weight(1f).heightIn(min = tokens.touchSize).clip(CircleShape).background(tint)
                     .selectable(selected, onClick = { onSelect(index) }, role = Role.Tab).padding(vertical = tokens.gap),
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(tokens.gap / 2)) {
-                    androidx.compose.material3.BadgedBox(badge = { if (item.unread) com.hlz7.jiuli.ui.UpdateDot() }) {
-                        Icon(item.icon, null, Modifier.size(tokens.iconSize), tint = colors.text)
-                    }
+                    com.hlz7.jiuli.ui.UpdateNavigationIcon(item.icon, null, item.unread, colors.text, tokens.iconSize)
                     Text(item.label, style = MaterialTheme.typography.labelSmall, color = colors.text)
                 }
             }

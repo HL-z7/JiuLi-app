@@ -27,7 +27,7 @@ import kotlin.math.roundToInt
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.activity.compose.BackHandler
-private enum class SettingPage(val label: String) { APPEARANCE("外观与动效"), CHAT("消息与列表"), EDITOR("编辑器与终端"), STORAGE("存储管理"), UPDATES("App 更新与下载源"), WORKSPACE("共享目录"), RUNTIME("运行设置") }
+private enum class SettingPage(val label: String) { APPEARANCE("外观与动效"), CHAT("消息与列表"), EDITOR("编辑器与终端"), STORAGE("存储管理"), UPDATES("App 更新与下载源"), DOWNLOAD_PROXY("GitHub 下载加速"), WORKSPACE("共享目录"), RUNTIME("运行设置") }
 
 @Composable
 fun SettingsScreen(state: RuntimeState, protocols: ProtocolUiState, appearance: Appearance, onAppearance: (Appearance) -> Unit,
@@ -55,6 +55,7 @@ fun SettingsScreen(state: RuntimeState, protocols: ProtocolUiState, appearance: 
         item { LinkRow(Icons.Rounded.Storage, "存储管理", "按类别查看大小与选择清理", { selected = SettingPage.STORAGE }) }
         item { LinkRow(Icons.Rounded.SystemUpdate, "App 更新与下载源", update.availableTag?.let { "可更新至 $it" } ?: "版本检查与 GitHub 下载代理",
             { selected = SettingPage.UPDATES }, unread = update.unread) }
+        item { LinkRow(Icons.Rounded.Speed, "GitHub 下载加速", "插件市场、文档和公开仓库下载", { selected = SettingPage.DOWNLOAD_PROXY }) }
         item { LinkRow(Icons.Rounded.FolderShared, "共享目录", state.workspacePath ?: "选择可供外部文件管理器查看的目录", { selected = SettingPage.WORKSPACE }) }
         item { LinkRow(Icons.Rounded.Memory, "运行设置", "Node.js 堆内存上限", { selected = SettingPage.RUNTIME }) }
         item { LinkRow(Icons.Rounded.ManageAccounts, "协议连接", "${protocols.configs.size} 个已保存连接", onMessages) }
@@ -102,6 +103,7 @@ fun SettingsScreen(state: RuntimeState, protocols: ProtocolUiState, appearance: 
                 }
                 SettingPage.STORAGE -> Unit
                 SettingPage.UPDATES -> { AppUpdatePanel(); AppUpdateSourcePanel() }
+                SettingPage.DOWNLOAD_PROXY -> GitHubDownloadProxyPanel()
                 SettingPage.WORKSPACE -> WorkspaceCard(state, workspace)
                 SettingPage.RUNTIME -> Panel {
                     SectionHeading("Node.js 堆内存上限", "下次启动框架时生效")

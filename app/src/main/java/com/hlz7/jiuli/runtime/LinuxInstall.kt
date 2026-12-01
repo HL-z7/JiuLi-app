@@ -20,12 +20,16 @@ enum class EnvironmentAction(val label: String) {
     CHECK_PACKAGES("检查依赖与可用更新"),
     INSTALL_BASE("安装基础依赖"),
     INSTALL_MEDIA("安装 / 更新 FFmpeg"),
-    INSTALL_BROWSER("安装 / 更新 Chromium"),
+    INSTALL_BROWSER("安装 / 更新框架浏览器"),
     SWITCH_MIRROR("切换 APT 软件源"),
     UNINSTALL("卸载运行环境"),
 }
 
 internal const val BASE_LINUX_PACKAGES = "ca-certificates git libatomic1 libstdc++6 python3 make g++ redis-server"
+
+internal const val UBUNTU_BROWSER_PACKAGES = "unzip fonts-noto-cjk libasound2t64 libatk1.0-0t64 libatk-bridge2.0-0t64 " +
+    "libatspi2.0-0t64 libcairo2 libcups2t64 libdbus-1-3 libdrm2 libgbm1 libglib2.0-0t64 libnspr4 libnss3 " +
+    "libpango-1.0-0 libx11-6 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2"
 
 data class LinuxInstallOptions(
     val distribution: LinuxDistribution = LinuxDistribution.UBUNTU,

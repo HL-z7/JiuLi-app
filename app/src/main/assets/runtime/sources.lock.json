@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "description": "Pinned Ubuntu, Termux PRoot libraries and official Node.js assets used to assemble the JiuLi Android runtime.",
+  "description": "Pinned Linux images, Termux PRoot libraries, Node.js and Chrome for Testing assets for the JiuLi Android runtime.",
   "ubuntuVersion": "24.04.3",
   "architectures": {
     "arm64-v8a": {
@@ -32,6 +32,12 @@
       "node": {
         "url": "https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-arm64.tar.gz",
         "sha256": "8bd3dc69eee8f3f226315a80d7d1d4faccf217a4c8fae500168ac2e38f3bdba3"
+      },
+      "browser": {
+        "version": "158.0.8127.88",
+        "directory": "chrome-headless-shell-linux-arm64",
+        "url": "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.88/linux-arm64/chrome-headless-shell-linux-arm64.zip",
+        "sha256": "9f89b7ef6574e4bbf6ddda9f17f1fab5626e93d6f7d852653232d0d3554df975"
       }
     },
     "x86_64": {
@@ -63,6 +69,12 @@
       "node": {
         "url": "https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-x64.tar.gz",
         "sha256": "c54118104acc524633b5abe106bbf44a53126ec8b4e5fa105cb92b5d7de8a1a1"
+      },
+      "browser": {
+        "version": "158.0.8127.88",
+        "directory": "chrome-headless-shell-linux64",
+        "url": "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.88/linux64/chrome-headless-shell-linux64.zip",
+        "sha256": "63401333cc587645bfaeea7f0c90958b327d249251e23954a47f30112ca23d5b"
       }
     }
   }

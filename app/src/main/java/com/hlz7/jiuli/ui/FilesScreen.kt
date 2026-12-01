@@ -53,10 +53,10 @@ fun FilesScreen(state: RuntimeState, runtime: RuntimeManager, actions: Workspace
     var shared by rememberSaveable { mutableStateOf(state.workspaceName != null) }
     var path by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
     var query by rememberSaveable { mutableStateOf("") }
-    var files by remember { mutableStateOf(emptyList<WorkspaceFile>()) }
+    var files by remember(path, shared) { mutableStateOf(emptyList<WorkspaceFile>()) }
     var refresh by remember { mutableIntStateOf(0) }
-    var loading by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var loading by remember(path, shared) { mutableStateOf(true) }
+    var error by remember(path, shared) { mutableStateOf<String?>(null) }
     var preview by remember { mutableStateOf<WorkspaceFile?>(null) }
     var menu by remember { mutableStateOf(false) }
     var folderSettings by remember { mutableStateOf(false) }
@@ -122,39 +122,44 @@ fun FilesScreen(state: RuntimeState, runtime: RuntimeManager, actions: Workspace
         }
         OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), singleLine = true,
             placeholder = { Text("搜索当前目录") }, leadingIcon = { Icon(Icons.Rounded.Search, null) }, shape = RoundedCornerShape(14.dp))
-        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-        error?.let { ErrorNotice(it, Modifier.padding(12.dp)) }
-        if (shared && state.workspaceName == null) EmptyPanel(Icons.Rounded.FolderShared, "选择共享目录", "数据和插件可通过外部文件管理器查看。",
-            action = { Button(onClick = actions.choose) { Text("选择文件夹") } }, modifier = Modifier.weight(1f))
-        else if (filtered.isEmpty() && !loading) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text(if (query.isBlank()) "这个目录为空" else "没有匹配文件") }
-        else if (grid) LazyVerticalGrid(GridCells.Adaptive(140.dp), Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 8.dp + LocalNavigationClearance.current)) {
-            items(filtered.size, key = { filtered[it].name }) { index ->
-                val file = filtered[index]
-                Surface(onClick = { open(file) }, enabled = !loading, color = MaterialTheme.colorScheme.surface.copy(alpha = .87f), modifier = Modifier.padding(4.dp), shape = RoundedCornerShape(16.dp), border = surfaceOutline()) {
-                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(if (file.isDirectory) Icons.Rounded.Folder else Icons.AutoMirrored.Rounded.InsertDriveFile, null, Modifier.size(30.dp), tint = MaterialTheme.colorScheme.primary)
-                        Text(file.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-                        Text(if (file.isDirectory) "文件夹" else formatBytes(file.size), style = MaterialTheme.typography.labelSmall)
-                        IconButton({ entryMenu = file }, Modifier.size(30.dp)) { Icon(Icons.Rounded.MoreHoriz, "管理 ${file.name}") }
-                    }
-                }
-            }
-        } else LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 8.dp + LocalNavigationClearance.current)) {
-            items(filtered, key = { it.name }) { file ->
-                Surface(onClick = { open(file) }, enabled = !loading, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = .85f), shape = RoundedCornerShape(15.dp), border = surfaceOutline(.45f)) {
-                    Row(Modifier.fillMaxWidth().heightIn(min = if (LocalAppearance.current.compactLists) 62.dp else 78.dp).padding(horizontal = 16.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Icon(if (file.isDirectory) Icons.Rounded.Folder else Icons.AutoMirrored.Rounded.InsertDriveFile, null, Modifier.size(26.dp), tint = MaterialTheme.colorScheme.primary)
-                        Column(Modifier.weight(1f)) {
-                            Text((if (manager.pinned(path + file.name, shared)) "📌 " else "") + file.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text((if (file.isDirectory) "文件夹" else formatBytes(file.size)) + if (file.modifiedAt > 0) " · ${formatTime(file.modifiedAt, "MM-dd HH:mm")}" else "",
-                                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        key(path, shared) {
+            Column(Modifier.weight(1f).fillMaxWidth().then(entranceMotion(Triple(path, shared, loading), panel = false))) {
+                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                error?.let { ErrorNotice(it, Modifier.padding(12.dp)) }
+                if (shared && state.workspaceName == null) EmptyPanel(Icons.Rounded.FolderShared, "选择共享目录", "数据和插件可通过外部文件管理器查看。",
+                    action = { Button(onClick = actions.choose) { Text("选择文件夹") } }, modifier = Modifier.weight(1f))
+                else if (loading) Spacer(Modifier.weight(1f))
+                else if (filtered.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text(if (query.isBlank()) "这个目录为空" else "没有匹配文件") }
+                else if (grid) LazyVerticalGrid(GridCells.Adaptive(140.dp), Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 8.dp + LocalNavigationClearance.current)) {
+                    items(filtered.size, key = { filtered[it].name }) { index ->
+                        val file = filtered[index]
+                        Surface(onClick = { open(file) }, enabled = !loading, color = MaterialTheme.colorScheme.surface.copy(alpha = .87f), modifier = Modifier.padding(4.dp), shape = RoundedCornerShape(16.dp), border = surfaceOutline()) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(if (file.isDirectory) Icons.Rounded.Folder else Icons.AutoMirrored.Rounded.InsertDriveFile, null, Modifier.size(30.dp), tint = MaterialTheme.colorScheme.primary)
+                                Text(file.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                                Text(if (file.isDirectory) "文件夹" else formatBytes(file.size), style = MaterialTheme.typography.labelSmall)
+                                IconButton({ entryMenu = file }, Modifier.size(30.dp)) { Icon(Icons.Rounded.MoreHoriz, "管理 ${file.name}") }
+                            }
                         }
-                        IconButton({ entryMenu = file }) { Icon(Icons.Rounded.MoreVert, "管理 ${file.name}", Modifier.size(20.dp)) }
+                    }
+                } else LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 8.dp + LocalNavigationClearance.current)) {
+                    items(filtered, key = { it.name }) { file ->
+                        Surface(onClick = { open(file) }, enabled = !loading, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = .85f), shape = RoundedCornerShape(15.dp), border = surfaceOutline(.45f)) {
+                            Row(Modifier.fillMaxWidth().heightIn(min = if (LocalAppearance.current.compactLists) 62.dp else 78.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Icon(if (file.isDirectory) Icons.Rounded.Folder else Icons.AutoMirrored.Rounded.InsertDriveFile, null, Modifier.size(26.dp), tint = MaterialTheme.colorScheme.primary)
+                                Column(Modifier.weight(1f)) {
+                                    Text((if (manager.pinned(path + file.name, shared)) "📌 " else "") + file.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text((if (file.isDirectory) "文件夹" else formatBytes(file.size)) + if (file.modifiedAt > 0) " · ${formatTime(file.modifiedAt, "MM-dd HH:mm")}" else "",
+                                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                IconButton({ entryMenu = file }) { Icon(Icons.Rounded.MoreVert, "管理 ${file.name}", Modifier.size(20.dp)) }
+                            }
+                        }
+                        HorizontalDivider(Modifier.padding(start = 54.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .3f))
                     }
                 }
-                HorizontalDivider(Modifier.padding(start = 54.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .3f))
             }
         }
     }

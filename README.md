@@ -269,6 +269,10 @@ app/build/outputs/apk/debug/app-debug.apk
 
 首次安装运行环境会下载所选的 Linux 系统镜像、APT 软件包和 Node.js 资产，并从 GitHub 获取 JiuLi `release` 分支。所有下载都必须由用户操作触发。
 
+- 环境 → 环境维护 → 框架浏览器可以一键安装截图所需的浏览器。Debian 使用 APT Chromium，Ubuntu 使用经 SHA-256 校验的 Chrome for Testing 无头构建。框架下次启动时把浏览器路径交给 Puppeteer。
+- 设置 → GitHub 下载加速可为本机插件市场、公开仓库和文档启用代理。默认关闭，留空沿用 App 更新代理。Git 克隆代理必须支持 Git over HTTPS，自动代理不可用时会尝试直连。私库凭据走原仓库直连。
+- 设置 → App 更新与下载源 → 选择历史版本可下载并导出已验证的旧 APK。自动打开系统安装页只用于版本号更高的同签名安装包。
+
 ## 安全边界
 
 - QQ、OneBot、icqq-web 和 AI 服务均可能接收账号、消息与工作区内容，请先阅读对应服务端的隐私政策。

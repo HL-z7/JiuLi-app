@@ -300,17 +300,12 @@ class RuntimeManager private constructor(context: Context) {
                         EnvironmentAction.CHECK_PACKAGES -> checkPackages()
                         EnvironmentAction.INSTALL_BASE -> installLinuxDependencies(current, BASE_LINUX_PACKAGES)
                         EnvironmentAction.INSTALL_MEDIA -> installLinuxDependencies(current, "ffmpeg")
-                        EnvironmentAction.INSTALL_BROWSER -> {
-                            require(current.distribution == LinuxDistribution.DEBIAN) {
-                                "Ubuntu 的 Chromium 依赖 Snap。请在 Debian 环境中安装 Chromium。"
-                            }
-                            installLinuxDependencies(current, "chromium fonts-noto-cjk")
-                        }
+                        EnvironmentAction.INSTALL_BROWSER -> installBrowser(current)
                         EnvironmentAction.SWITCH_MIRROR -> switchAptMirror(requireNotNull(options).copy(distribution = current.distribution))
                     }
                 }
             }
-            mutable.update { it.copy(phase = when {
+            mutable.update { it.copy(progress = if (it.installed) 1f else it.progress, phase = when {
                 action != EnvironmentAction.UNINSTALL -> "${action.label}完成"
                 it.savedProject -> "环境已卸载，框架项目已保留"
                 else -> "环境已卸载"
@@ -319,7 +314,7 @@ class RuntimeManager private constructor(context: Context) {
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) {
             val error = failure.message ?: "操作失败，请查看日志"
-            mutable.update { it.copy(error = error, phase = "${action.label}未完成") }
+            mutable.update { it.copy(error = error, progress = if (it.installed) 1f else it.progress, phase = "${action.label}未完成") }
             log("${action.label}失败：$error")
         }
     }
@@ -739,6 +734,51 @@ class RuntimeManager private constructor(context: Context) {
         catch (failure: Exception) { atomic.failWrite(stream); throw failure }
     }
 
+    private suspend fun installBrowser(options: LinuxInstallOptions) {
+        val browserPath = if (options.distribution == LinuxDistribution.DEBIAN) {
+            installLinuxDependencies(options, "chromium fonts-noto-cjk")
+            "/usr/bin/chromium"
+        } else {
+            val source = JSONObject(app.assets.open("runtime/sources.lock.json").bufferedReader().use { it.readText() })
+                .getJSONObject("architectures").getJSONObject(abi).getJSONObject("browser")
+            val version = source.getString("version")
+            val directory = source.getString("directory")
+            require(version.matches(Regex("[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+")) &&
+                directory in setOf("chrome-headless-shell-linux64", "chrome-headless-shell-linux-arm64"))
+            val name = "$directory-$version.zip"
+            mutable.update { it.copy(phase = "下载框架浏览器") }
+            download(source, name, 0f, .55f)
+            mutable.update { it.copy(phase = "安装浏览器依赖", progress = .55f) }
+            installLinuxDependencies(options, UBUNTU_BROWSER_PACKAGES)
+            mutable.update { it.copy(phase = "解包框架浏览器", progress = .8f) }
+            // Extract the SHA-256-verified upstream archive into a private staging directory first.
+            runGuest("""
+                mkdir -p /opt/jiuli-browser
+                target=/opt/jiuli-browser/$version
+                if [ ! -x "${'$'}target/chrome-headless-shell" ]; then
+                    staging=${'$'}(mktemp -d /opt/jiuli-browser/.extract.XXXXXX)
+                    trap 'rm -rf -- "${'$'}staging"' EXIT
+                    unzip -q /host-downloads/$name -d "${'$'}staging"
+                    chmod +x "${'$'}staging/$directory/chrome-headless-shell"
+                    test ! -e "${'$'}target"
+                    mv -T "${'$'}staging/$directory" "${'$'}target"
+                fi
+            """.trimIndent(), 180)
+            "/opt/jiuli-browser/$version/chrome-headless-shell"
+        }
+        // Keep the browser path stable across distributions and supply PRoot's launch flags.
+        runGuest("""
+            test -x '$browserPath'
+            timeout 25s '$browserPath' --no-sandbox --disable-dev-shm-usage --version
+            launcher=${'$'}(mktemp /usr/local/bin/.jiuli-browser.XXXXXX)
+            trap 'rm -f -- "${'$'}launcher"' EXIT
+            printf '%s\n' '#!/bin/sh' 'exec "$browserPath" --no-sandbox --disable-dev-shm-usage "${'$'}@"' > "${'$'}launcher"
+            chmod 755 "${'$'}launcher"
+            mv -fT "${'$'}launcher" /usr/local/bin/jiuli-browser
+        """.trimIndent(), 45)
+        mutable.update { it.copy(maintenanceReport = "浏览器已安装并通过版本检查。JiuLi 下次启动时自动使用。\n$browserPath") }
+    }
+
     private suspend fun checkPackages() {
         val packages = if (existingDistribution() == LinuxDistribution.DEBIAN) "$BASE_LINUX_PACKAGES ffmpeg chromium"
             else "$BASE_LINUX_PACKAGES ffmpeg"
@@ -748,6 +788,7 @@ class RuntimeManager private constructor(context: Context) {
             echo JIULI_DEPENDENCY_REPORT
             node --version
             pnpm --version
+            if [ -x /usr/local/bin/jiuli-browser ]; then /usr/local/bin/jiuli-browser --version || true; fi
             apt-cache policy $packages | awk '/^[^ ]/{print} /^  (Installed|Candidate):/{print}'
         """.trimIndent(), 240) { line ->
             if (line == "JIULI_DEPENDENCY_REPORT" || buffer.isNotEmpty()) buffer += line
@@ -827,5 +868,12 @@ class RuntimeManager private constructor(context: Context) {
 /** The framework stdin adapter intentionally opts out of pipes unless FORCE_TTY is set. */
 internal fun frameworkEnvironment(heap: Int): String {
     require(heap in 128..2048)
-    return "export NODE_OPTIONS=--max-old-space-size=$heap FORCE_TTY=1"
+    return """
+        export NODE_OPTIONS=--max-old-space-size=$heap FORCE_TTY=1
+        if [ -x /usr/local/bin/jiuli-browser ]; then
+            export PUPPETEER_EXECUTABLE_PATH=/usr/local/bin/jiuli-browser
+        elif [ -x /usr/bin/chromium ]; then
+            export PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium
+        fi
+    """.trimIndent()
 }

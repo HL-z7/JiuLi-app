@@ -174,8 +174,9 @@ fun LinkRow(icon: ImageVector, title: String, description: String, onClick: () -
 }
 
 @Composable
-internal fun UpdateDot() {
-    Box(Modifier.size(8.dp).background(MaterialTheme.colorScheme.error, CircleShape)
+internal fun UpdateDot(modifier: Modifier = Modifier) {
+    Box(modifier.size(11.dp).background(MaterialTheme.colorScheme.error, CircleShape)
+        .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape)
         .semantics { contentDescription = "有新版本" })
 }
 

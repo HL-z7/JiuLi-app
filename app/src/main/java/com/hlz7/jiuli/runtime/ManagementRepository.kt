@@ -5,6 +5,7 @@ import android.database.sqlite.SQLiteDatabase
 import com.hlz7.jiuli.protocol.ProtocolConfig
 import com.hlz7.jiuli.protocol.ProtocolKind
 import com.hlz7.jiuli.protocol.ProtocolSecurity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.currentCoroutineContext
@@ -117,18 +118,23 @@ class LocalManagement(context: Context) {
     }
 
     suspend fun installPlugin(url: String, name: String, ref: String = "", replaceExisting: Boolean = false,
-                              credentials: PluginGitCredentials? = null, proxy: String = ""): String = withContext(Dispatchers.IO) {
+                              credentials: PluginGitCredentials? = null, proxy: String? = null): String = withContext(Dispatchers.IO) {
         check(runtime.state.value.installed) { "尚未安装本机运行环境，请先前往环境页完成安装；安装插件无需启动框架。" }
         requireIdle()
         val parsed = URI(url)
         require(parsed.scheme == "https" && !parsed.host.isNullOrBlank() && parsed.userInfo == null &&
             parsed.query == null && parsed.fragment == null) { "仓库须使用不含凭据的 HTTPS 地址" }
         require(name.matches(Regex("[A-Za-z0-9][A-Za-z0-9_.-]{0,79}"))) { "插件目录名只支持字母、数字、点、横线和下划线" }
-        val cloneUrl = if (proxy.isBlank()) url else {
-            val prefix = URI(proxy)
-            require(prefix.scheme == "https" && prefix.host != null && prefix.userInfo == null && prefix.query == null && prefix.fragment == null && parsed.host == "github.com") { "仓库代理须为无凭据HTTPS前缀，且源仓库须为GitHub" }
-            require(credentials == null) { "私库凭据不能通过第三方仓库代理发送，请选择直连" }
-            proxy.trimEnd('/') + "/" + url
+        val proxyUrl = when {
+            credentials != null -> {
+                require(proxy.isNullOrBlank()) { "私库安装请选择直连" }
+                null
+            }
+            proxy == null -> GitHubDownloadProxy(app).route(url, git = true)
+            proxy.isBlank() -> null
+            else -> requireNotNull(githubProxyRoute(url, proxy, git = true)) {
+                "Git 克隆代理须支持 GitHub HTTPS 仓库，并使用无查询参数的代理地址"
+            }
         }
         runtime.withStoppedFiles {
             val target = files.resolve(listOf("plugins", name))
@@ -140,11 +146,27 @@ class LocalManagement(context: Context) {
             if (ref.isNotBlank()) validateRef(ref)
             val checkout = if (ref.isBlank()) "" else "git -C ${quote(guestTemp)} checkout --detach \"${'$'}(git -C ${quote(guestTemp)} rev-parse --verify --end-of-options ${quote("$ref^{commit}")})\"; "
             files.resolve(listOf("plugins", staging))
+            val clone = "git -c credential.helper= -c http.followRedirects=false clone"
+            val create = "set -e; mkdir -p /root/jiuli/plugins; "
             try {
-                val output = shell("set -e; ${credentials?.script(url).orEmpty()}mkdir -p /root/jiuli/plugins; " +
-                    "git -c credential.helper= -c http.followRedirects=false clone -- ${quote(cloneUrl)} ${quote(guestTemp)}; " +
-                    checkout + "git -C ${quote(guestTemp)} fsck --no-dangling; git -C ${quote(guestTemp)} rev-parse HEAD", 300, credentials?.input(),
+                val result = if (proxyUrl != null) {
+                    val fastClone = "git -c credential.helper= -c http.followRedirects=false " +
+                        "-c http.lowSpeedLimit=1024 -c http.lowSpeedTime=15 clone"
+                    try {
+                        shell("$create echo 'GitHub 仓库使用下载加速'; $fastClone -- ${quote(proxyUrl)} ${quote(guestTemp)}",
+                            if (proxy == null) 45 else 300)
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (failure: Exception) {
+                        if (proxy != null) throw failure
+                        removePluginStaging(staging)
+                        shell("$create echo '代理连接失败，改用 GitHub 直连'; $clone -- ${quote(url)} ${quote(guestTemp)}", 300)
+                    }
+                } else shell("set -e; ${credentials?.script(url).orEmpty()}mkdir -p /root/jiuli/plugins; " +
+                    "$clone -- ${quote(url)} ${quote(guestTemp)}", 300, credentials?.input(),
                     credentials?.let { secret -> { value: String -> secret.redact(value) } })
+                val output = result + "\n" + shell(
+                    "set -e; git -C ${quote(guestTemp)} remote set-url origin ${quote(url)}; " +
+                    checkout + "git -C ${quote(guestTemp)} fsck --no-dangling; git -C ${quote(guestTemp)} rev-parse HEAD", 60)
                 val archived = finishPluginInstall(name, staging, replaceExisting)
                 val disabled = preferences.getStringSet("disabledSharedPlugins", emptySet()).orEmpty() - name
                 preferences.edit().putStringSet("disabledSharedPlugins", disabled).commit()

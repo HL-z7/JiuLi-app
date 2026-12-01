@@ -16,7 +16,7 @@ function setAppearance(background, dark) {
     background, foreground, cursor: dark ? "#C3D7FF" : "#3446A5",
     red: dark ? "#FF8994" : "#8D1220", green: dark ? "#98D8AD" : "#145330",
     blue: dark ? "#8FB8FF" : "#1A4587", yellow: dark ? "#F1D08A" : "#664409",
-    magenta: dark ? "#D2AAFF" : "#552976",
+    magenta: dark ? "#D2AAFF" : "#552976", cyan: dark ? "#8CDCE2" : "#125B65",
   };
   for (const node of [document.documentElement, document.body]) {
     node.style.backgroundColor = background;
@@ -94,16 +94,56 @@ window.JiuLiTerminal = {
   bottom: () => { terminal.scrollToBottom(); if (copying) copyView.scrollTop = copyView.scrollHeight; },
   viewport: () => ({ top: terminal.buffer.active.viewportY, bottom: terminal.buffer.active.baseY }),
 };
+// Color plain logs while preserving terminal control sequences, prompts and progress rewrites.
+const logColors = [
+  [31, /(?:^\s*(?:(?:fatal|error|err|npm error)\b|失败|错误|安装失败)|\[(?:error|fatal|err)\]|^E:|^Err:\d|(?:^|\s)(?:ERR_[A-Z_]+|Traceback \(most recent call last\)))/i],
+  [33, /(?:^\s*(?:warning|warn|npm warn)\b|\[(?:warn|warning)\]|^W:|^Ign:\d)/i],
+  [32, /(?:^\s*(?:done\b|success\b|已完成|安装完成|SHA-256 校验通过)|\[(?:success|mark)\]|^Setting up )/i],
+  [36, /(?:^\s*(?:Get:\d|Hit:\d|Receiving objects:|Resolving deltas:|Cloning into |Progress:|Unpacking )|\[(?:info|debug)\])/i],
+];
+let remainderLine = "", continued = false, nativeStyle = false;
+function highlightLine(line) {
+  const body = line.replace(/\r$/, "");
+  if (/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(body)) {
+    for (const sgr of body.matchAll(/\x1b\[([\d;:]*)m/g)) {
+      const code = Number(sgr[1].split(/[;:]/, 1)[0]);
+      if (code === 0 || code === 39) nativeStyle = false;
+      else if ((code >= 30 && code <= 38) || (code >= 90 && code <= 97)) nativeStyle = true;
+    }
+    return line;
+  }
+  if (nativeStyle) return line;
+  const match = logColors.find(([, pattern]) => pattern.test(body));
+  return match ? "\x1b[" + match[0] + "m" + body + "\x1b[39m" + line.slice(body.length) : line;
+}
 let writing = false;
 setInterval(() => {
   if (document.hidden || writing) return;
   const update = JSON.parse(JiuLi.output());
-  if (update.reset) terminal.reset();
-  if (update.data) {
-    const data = update.data
-      .replace(/(^|\r?\n)(fatal:|error:)([^\r\n]*)/g, "$1\x1b[31m$2$3\x1b[0m")
-      .replace(/(^|\r?\n)(warning:)([^\r\n]*)/g, "$1\x1b[33m$2$3\x1b[0m");
+  if (update.reset) {
+    terminal.reset(); remainderLine = ""; continued = false; nativeStyle = false;
+  }
+  const packet = remainderLine + (update.data || "");
+  remainderLine = "";
+  if (!packet) return;
+  const lines = packet.split("\n");
+  const tail = lines.pop();
+  let output = "";
+  const plain = terminal.buffer.active.type !== "alternate";
+  for (const line of lines) {
+    output += (plain && !continued ? highlightLine(line) : line) + "\n";
+    continued = false;
+  }
+  if (tail) {
+    if (update.data && tail.length <= 4096 && !continued && plain && !/[\x00-\x1f\x7f-\x9f]/.test(tail)) {
+      remainderLine = tail;
+    } else {
+      continued = true;
+      output += tail;
+    }
+  }
+  if (output) {
     writing = true;
-    terminal.write(data, () => { writing = false; });
+    terminal.write(output, () => { writing = false; });
   }
 }, 80);

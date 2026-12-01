@@ -233,7 +233,7 @@ private fun PluginManagement(local: LocalManagement, api: PanelApi?, revision: I
             catalogLoading = true
             catalogError = null
             try {
-                catalog = if (api == null) PluginCatalog.search(source, "") else api.call("/api/plugins-market/search?kw=").optJSONArray("plugins").objects()
+                catalog = if (api == null) PluginCatalog.search(context, source, "") else api.call("/api/plugins-market/search?kw=").optJSONArray("plugins").objects()
                     .map { CatalogPlugin(it.optString("name"), it.optString("url"), it.optString("desc")) }
                 if (api == null) prefs.edit().putString("source", source).apply()
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -291,7 +291,7 @@ private fun PluginManagement(local: LocalManagement, api: PanelApi?, revision: I
         items(catalog.filter { "${it.name} ${it.description}".contains(keyword, true) }.distinctBy { it.url }, key = { it.url }) { plugin ->
             Panel {
                 TextButton({ run("读取插件说明") {
-                    readme = if (api == null) PluginCatalog.readme(plugin.url) else api.call("/api/plugins-market/readme?name=${enc(plugin.name)}&url=${enc(plugin.url)}").let { it.optString("markdown").ifBlank { it.optString("content") }.ifBlank { it.optString("readme") } }
+                    readme = if (api == null) PluginCatalog.readme(context, plugin.url) else api.call("/api/plugins-market/readme?name=${enc(plugin.name)}&url=${enc(plugin.url)}").let { it.optString("markdown").ifBlank { it.optString("content") }.ifBlank { it.optString("readme") } }
                 } }, enabled = !busy) { Text(plugin.name, style = MaterialTheme.typography.titleMedium) }
                 Text(plugin.description, style = MaterialTheme.typography.bodySmall)
                 Text(plugin.url, style = MaterialTheme.typography.labelSmall)
@@ -302,7 +302,7 @@ private fun PluginManagement(local: LocalManagement, api: PanelApi?, revision: I
                         installDialog = plugin.url
                     }) { Text("选择安装") }
                     TextButton(onClick = { run("读取插件说明") {
-                        readme = if (api == null) PluginCatalog.readme(plugin.url) else api.call("/api/plugins-market/readme?name=${enc(plugin.name)}&url=${enc(plugin.url)}").let { it.optString("markdown").ifBlank { it.optString("content") }.ifBlank { it.optString("readme") } }
+                        readme = if (api == null) PluginCatalog.readme(context, plugin.url) else api.call("/api/plugins-market/readme?name=${enc(plugin.name)}&url=${enc(plugin.url)}").let { it.optString("markdown").ifBlank { it.optString("content") }.ifBlank { it.optString("readme") } }
                     } }, enabled = !busy) { Text("说明") }
                 }
             }

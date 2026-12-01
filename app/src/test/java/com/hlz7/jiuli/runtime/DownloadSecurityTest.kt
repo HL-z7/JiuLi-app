@@ -20,6 +20,21 @@ class DownloadSecurityTest {
         assertThrows(IllegalArgumentException::class.java) { GitHubSources.proxyUrl(url, "http://proxy.invalid/") }
         assertThrows(IllegalArgumentException::class.java) { GitHubSources.https("https://user:password@github.com/a") }
     }
+    @Test fun automaticProxyRoutesOnlyPublicGithubDownloads() {
+        val proxy = "https://proxy.invalid/"
+        val repository = "https://github.com/owner/project.git"
+        val raw = "https://raw.githubusercontent.com/owner/project/main/README.md"
+        assertEquals(proxy + repository, githubProxyRoute(repository, proxy, git = true))
+        assertEquals(proxy + raw, githubProxyRoute(raw, proxy))
+        assertNull(githubProxyRoute(repository, "https://proxy.invalid/?url={encodedUrl}", git = true))
+        listOf(
+            "https://github.com.example.org/owner/project.git",
+            "https://user:token@github.com/owner/project.git",
+            "https://github.com:444/owner/project.git",
+            "$raw?token=private-value",
+            "https://release-assets.githubusercontent.com/file?sig=private-value",
+        ).forEach { assertNull(it, githubProxyRoute(it, proxy)) }
+    }
     @Test fun repositoryParsingHasNoOptionOrPathInjection() {
         assertEquals("hl-oo/NapCatQQ-backup", GitHubSources.repository("https://github.com/hl-oo/NapCatQQ-backup.git/"))
         listOf("../repo", "a/b/c", "a/..", "a/b?token=value").forEach {

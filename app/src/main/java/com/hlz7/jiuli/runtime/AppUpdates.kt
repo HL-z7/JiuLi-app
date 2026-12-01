@@ -16,6 +16,7 @@ data class AppUpdateState(
     val releases: List<SourceRelease> = emptyList(), val error: String? = null, val apk: File? = null,
     val unread: Boolean = false, val availableTag: String? = null,
     val autoInstall: Boolean = false, val pendingInstaller: Boolean = false, val apkTag: String? = null,
+    val apkInstallable: Boolean = false,
 )
 
 internal object UpdateVersion {
@@ -115,13 +116,15 @@ class AppUpdates internal constructor(context: Context,
                 val directory = File(app.cacheDir, "updates").apply { mkdirs() }
                 val apk = File(directory, "JiuLi-update.apk")
                 downloaded.copyTo(apk, overwrite = true)
-                validate(apk)
+                val installable = validate(apk)
                 // Publish the installer request together with the completed download state.
                 // A foreground check that starts next must not lose the downloaded APK.
                 downloads = null
                 completed = true
-                mutable.update { it.copy(apk = apk, apkTag = release.tag, busy = false, pendingInstaller = it.autoInstall,
-                    phase = "SHA-256、包名与签名已验证，可以安装", progress = 1f) }
+                mutable.update { it.copy(apk = apk, apkTag = release.tag, apkInstallable = installable,
+                    busy = false, pendingInstaller = it.autoInstall && installable, progress = 1f,
+                    phase = if (installable) "SHA-256、包名与签名已验证，可以安装"
+                        else "APK 已验证，可以保存到文件。覆盖安装需要更高的版本号。") }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { if (currentCoroutineContext().isActive) mutable.update { it.copy(error = failure.message ?: "更新下载失败") } }
             finally {
@@ -135,14 +138,13 @@ class AppUpdates internal constructor(context: Context,
     }
 
     @Suppress("DEPRECATION")
-    private fun validate(file: File) {
+    private fun validate(file: File): Boolean {
         val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
         val installed = app.packageManager.getPackageInfo(app.packageName, flags)
         val archive = app.packageManager.getPackageArchiveInfo(file.absolutePath, flags) ?: error("APK 解析失败")
         require(archive.packageName == app.packageName) { "APK 包名与当前 App 不一致" }
         val oldVersion = if (Build.VERSION.SDK_INT >= 28) installed.longVersionCode else installed.versionCode.toLong()
         val newVersion = if (Build.VERSION.SDK_INT >= 28) archive.longVersionCode else archive.versionCode.toLong()
-        require(newVersion > oldVersion) { "此 APK 不是更新版本，已拒绝覆盖安装" }
         fun signers(info: android.content.pm.PackageInfo): Set<String> {
             val signatures = if (Build.VERSION.SDK_INT >= 28) {
                 val signing = info.signingInfo ?: error("APK 没有可验证签名")
@@ -157,6 +159,7 @@ class AppUpdates internal constructor(context: Context,
         val accepted = signers(archive)
         require(installedKeys.isNotEmpty() && accepted.containsAll(installedKeys) &&
             (installedKeys.size <= 1 || accepted == installedKeys)) { "APK 签名与已安装版本不一致，请使用相同签名的发行包" }
+        return newVersion > oldVersion
     }
     companion object {
         const val DEFAULT_PROXY = "https://v4.gh-proxy.org/"

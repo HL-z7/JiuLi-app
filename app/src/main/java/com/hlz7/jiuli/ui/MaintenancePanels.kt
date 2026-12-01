@@ -1,5 +1,10 @@
 package com.hlz7.jiuli.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
@@ -10,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -146,7 +152,25 @@ fun AppUpdatePanel() {
     var history by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val current = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
     val releases = remember(state.releases) {
-        state.releases.filter { UpdateVersion.parse(it.tag) != null }.sortedWith { a, b -> UpdateVersion.compare(b.tag, a.tag) ?: 0 }
+        state.releases.filter { UpdateVersion.parse(it.tag) != null && it.assets.any { asset -> asset.name.endsWith(".apk", true) } }
+            .sortedWith { a, b -> UpdateVersion.compare(b.tag, a.tag) ?: 0 }
+    }
+    val scope = rememberCoroutineScope()
+    var saveInProgress by remember { mutableStateOf(false) }
+    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.android.package-archive")) { uri ->
+        val source = state.apk
+        if (uri != null && source != null) scope.launch {
+            try {
+                saveInProgress = true
+                withContext(Dispatchers.IO) {
+                    val output = context.contentResolver.openOutputStream(uri) ?: error("无法写入目标文件")
+                    output.use { destination -> source.inputStream().use { it.copyTo(destination) } }
+                }
+                message = "APK 已保存"
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { message = failure.message ?: "无法保存 APK" }
+            finally { saveInProgress = false }
+        }
     }
     fun offer(release: SourceRelease, asset: ReleaseAsset) {
         message = null
@@ -158,9 +182,17 @@ fun AppUpdatePanel() {
         if (state.phase.isNotBlank()) Text(state.phase, style = MaterialTheme.typography.bodySmall)
         (message ?: state.error)?.let { ErrorNotice(it) }
         val apk = state.apk
-        if (apk != null && !state.busy) Button(onClick = {
-            message = openVerifiedInstaller(context, apk, automatic = false)
-        }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Rounded.InstallMobile, null); Spacer(Modifier.width(8.dp)); Text("安装已验证的更新") }
+        if (apk != null && !state.busy) {
+            if (state.apkInstallable) Button(onClick = {
+                message = openVerifiedInstaller(context, apk, automatic = false)
+            }, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Rounded.InstallMobile, null); Spacer(Modifier.width(8.dp)); Text("安装已验证的更新")
+            }
+            OutlinedButton(onClick = { export.launch("JiuLi-${state.apkTag.orEmpty().removePrefix("v")}.apk") },
+                enabled = !saveInProgress, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Rounded.Save, null); Spacer(Modifier.width(8.dp)); Text("保存已验证的 APK")
+            }
+        }
         if (state.busy) {
             LinearProgressIndicator(progress = { state.progress }, modifier = Modifier.fillMaxWidth())
             TextButton(onClick = updates::cancel) { Text("取消") }
@@ -173,29 +205,21 @@ fun AppUpdatePanel() {
             Switch(state.autoInstall, updates::setAutoInstall,
                 modifier = Modifier.padding(start = 8.dp).semantics { contentDescription = "下载后自动打开安装页" })
         }
-        releases.firstOrNull { it.assets.any { asset -> asset.name.endsWith(".apk", true) } }?.let { newest ->
-            Text("最新可安装版本 · ${newest.tag}", style = MaterialTheme.typography.titleMedium)
-            if ((UpdateVersion.compare(newest.tag, current) ?: 0) > 0 && state.apkTag != newest.tag) {
-                newest.assets.filter { it.name.endsWith(".apk", true) }.forEach { asset ->
-                    FilledTonalButton(onClick = { offer(newest, asset) }, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Rounded.Download, null); Spacer(Modifier.width(8.dp))
-                        Text("下载 ${asset.name} · ${formatBytes(asset.size)}")
-                    }
-                }
-            }
-            if (newest.notes.isNotBlank()) Text(newest.notes.take(900), style = MaterialTheme.typography.bodySmall, maxLines = 8)
-            val older = releases.filter { (UpdateVersion.compare(it.tag, newest.tag) ?: 0) < 0 }
+        releases.firstOrNull()?.let { newest ->
+            Text("最新发布 · ${newest.tag}", style = MaterialTheme.typography.titleMedium)
+            ReleaseDownloads(newest, state, saveInProgress, ::offer)
+            val older = releases.drop(1)
             if (older.isNotEmpty()) {
-                TextButton({ history = !history }) {
+                TextButton({ history = !history }, modifier = Modifier.fillMaxWidth()) {
                     Icon(if (history) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null)
-                    Text("历史版本（${older.size}）")
+                    Spacer(Modifier.width(8.dp)); Text("选择历史版本（${older.size}）")
                 }
-                androidx.compose.animation.AnimatedVisibility(history) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                androidx.compose.animation.AnimatedVisibility(history, enter = expandingPanelEnter(), exit = expandingPanelExit()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         older.forEach { release ->
                             HorizontalDivider()
                             Text(release.name.ifBlank { release.tag }, style = MaterialTheme.typography.titleSmall)
-                            Text(release.notes.take(600), style = MaterialTheme.typography.bodySmall, maxLines = 6)
+                            ReleaseDownloads(release, state, saveInProgress, ::offer)
                         }
                     }
                 }
@@ -212,8 +236,30 @@ fun AppUpdatePanel() {
             }
         }, confirmButton = { TextButton(onClick = {
             updates.download(release, asset, checksum.trim()); selected = null
-        }, enabled = checksum.matches(Regex("[a-fA-F0-9]{64}"))) { Text("下载并验证") } },
+        }, enabled = !state.busy && !saveInProgress && checksum.matches(Regex("[a-fA-F0-9]{64}"))) { Text("下载并验证") } },
             dismissButton = { TextButton(onClick = { selected = null }) { Text("取消") } })
+    }
+}
+
+@Composable
+private fun ReleaseDownloads(release: SourceRelease, state: AppUpdateState, saving: Boolean,
+                             download: (SourceRelease, ReleaseAsset) -> Unit) {
+    release.assets.filter { it.name.endsWith(".apk", true) }.forEach { asset ->
+        FilledTonalButton(onClick = { download(release, asset) }, enabled = !state.busy && !saving,
+            modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Rounded.Download, null); Spacer(Modifier.width(8.dp))
+            Text("下载 ${asset.name} · ${formatBytes(asset.size)}")
+        }
+    }
+    if (release.notes.isNotBlank()) {
+        var expanded by rememberSaveable(release.tag) { mutableStateOf(false) }
+        TextButton({ expanded = !expanded }) {
+            Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null)
+            Spacer(Modifier.width(8.dp)); Text("发行说明")
+        }
+        androidx.compose.animation.AnimatedVisibility(expanded, enter = expandingPanelEnter(), exit = expandingPanelExit()) {
+            Column { MarkdownDocument(release.notes.take(8_000)) }
+        }
     }
 }
 
@@ -255,5 +301,31 @@ fun AppUpdateSourcePanel() {
             TextButton(onClick = { repository = "HL-z7/JiuLi-app"; proxy = AppUpdates.DEFAULT_PROXY; message = "已填入默认值，保存后生效" }, enabled = !state.busy) { Text("恢复默认地址") }
         }
         message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
+    }
+}
+
+@Composable
+internal fun GitHubDownloadProxyPanel() {
+    val context = LocalContext.current
+    val preferences = remember(context) { GitHubDownloadProxy(context) }
+    var enabled by remember { mutableStateOf(preferences.enabled) }
+    var address by rememberSaveable { mutableStateOf(preferences.customAddress) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var saved by remember { mutableStateOf(false) }
+    Panel {
+        SectionHeading("GitHub 下载加速", "用于本机插件市场的公开资源")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("自动识别 GitHub 链接", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            Switch(enabled, { enabled = it; saved = false; error = null })
+        }
+        OutlinedTextField(address, { address = it; saved = false; error = null }, Modifier.fillMaxWidth(),
+            label = { Text("自定义文件代理地址") }, placeholder = { Text(preferences.defaultAddress) },
+            supportingText = { Text("留空使用 App 更新代理，支持 HTTPS 前缀、{url} 和 {encodedUrl}。Git 克隆需代理支持 Git 协议。") })
+        Text("代理不可用时尝试直连。填写私库凭据后会直接连接仓库。", style = MaterialTheme.typography.bodySmall)
+        error?.let { ErrorNotice(it) }
+        Button(onClick = {
+            try { preferences.save(enabled, address); saved = true; error = null }
+            catch (failure: Exception) { error = failure.message ?: "保存失败" }
+        }, modifier = Modifier.fillMaxWidth()) { Text(if (saved) "已保存" else "保存下载设置") }
     }
 }

@@ -101,7 +101,7 @@ class EditorActivity : ComponentActivity() {
             }
             BackHandler { close() }
             JiuLiTheme(appearance.copy(theme = if (editorDark) ThemeMode.DARK else ThemeMode.LIGHT, glassEnabled = false, backgroundName = null)) {
-                Scaffold(topBar = {
+                Scaffold(modifier = Modifier.then(entranceMotion(path, panel = true)), topBar = {
                     TopAppBar(title = {
                         Column {
                             Text((if (model.dirty) "• " else "") + path.last(), maxLines = 1, overflow = TextOverflow.Ellipsis)

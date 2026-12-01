@@ -112,8 +112,8 @@ internal fun EnvironmentMaintenance(runtime: RuntimeManager, state: RuntimeState
                     confirmation = EnvironmentAction.INSTALL_MEDIA
                 }
                 val debian = state.distribution == LinuxDistribution.DEBIAN
-                MaintenanceTile(Icons.Rounded.Language, "Chromium", if (debian) "安装或更新" else "使用 Debian 软件包",
-                    idle && debian, Modifier.weight(1f)) { confirmation = EnvironmentAction.INSTALL_BROWSER }
+                MaintenanceTile(Icons.Rounded.Language, "框架浏览器", if (debian) "Chromium · Debian 软件包" else "Chromium · 无头浏览器",
+                    idle, Modifier.weight(1f)) { confirmation = EnvironmentAction.INSTALL_BROWSER }
             }
         }
         if (state.maintenanceReport != null) OutlinedButton(onClick = { showReport = true }) { Text("查看维护结果") }
@@ -147,7 +147,9 @@ internal fun EnvironmentMaintenance(runtime: RuntimeManager, state: RuntimeState
             EnvironmentAction.UPDATE_FRAMEWORK -> "检查本地修改后，从 release 分支快进更新并重新安装框架依赖。更新前的提交会保存在版本管理的回退检查点。"
             EnvironmentAction.INSTALL_BASE -> "从已选 APT 软件源安装或更新 Git、Python、构建工具与 Redis。"
             EnvironmentAction.INSTALL_MEDIA -> "通过已选 APT 软件源安装或更新 FFmpeg 和所需软件包。"
-            EnvironmentAction.INSTALL_BROWSER -> "通过 Debian 软件源安装或更新 Chromium 和中文字体。下载和安装可能需要较多存储空间。"
+            EnvironmentAction.INSTALL_BROWSER -> if (state.distribution == LinuxDistribution.DEBIAN)
+                "通过已选 Debian 源安装 Chromium 和中文字体。框架下次启动时会自动使用。"
+            else "下载并校验 Chrome for Testing 无头浏览器，通过已选 APT 源补齐依赖与中文字体。框架下次启动时会自动使用。"
             else -> action.label
         }
         AlertDialog(onDismissRequest = { confirmation = null }, title = { Text(action.label) },

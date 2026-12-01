@@ -30,7 +30,19 @@ internal fun WarmNavigation(selected: Page, choose: (Page) -> Unit, updateUnread
 
 @Composable
 internal fun NavigationGlyph(page: Page, updateUnread: Boolean, tint: androidx.compose.ui.graphics.Color = LocalContentColor.current) {
-    BadgedBox(badge = { if (page == Page.SETTINGS && updateUnread) UpdateDot() }) {
-        Icon(page.icon, page.title, Modifier.size(21.dp), tint = tint)
+    UpdateNavigationIcon(page.icon, page.title, page == Page.SETTINGS && updateUnread, tint, 21.dp)
+}
+
+@Composable
+internal fun UpdateNavigationIcon(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    description: String?,
+    unread: Boolean,
+    tint: androidx.compose.ui.graphics.Color,
+    size: androidx.compose.ui.unit.Dp,
+) {
+    Box(Modifier.size(size)) {
+        Icon(icon, description, Modifier.fillMaxSize(), tint = tint)
+        if (unread) UpdateDot(Modifier.align(Alignment.TopEnd).offset(x = 6.dp, y = (-4).dp))
     }
 }
