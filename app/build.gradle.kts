@@ -10,8 +10,8 @@ android {
         applicationId = "com.hlz7.jiuli"
         minSdk = 26
         targetSdk = 35
-        versionCode = 14
-        versionName = "0.13.1"
+        versionCode = 15
+        versionName = "0.13.2"
         testInstrumentationRunner = "com.hlz7.jiuli.protocol.MessageHistoryStoreInstrumentation"
     }
     compileOptions {
