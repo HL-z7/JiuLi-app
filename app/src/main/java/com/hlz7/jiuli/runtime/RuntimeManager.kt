@@ -32,25 +32,32 @@ import java.util.concurrent.TimeUnit
     val workspacePath: String? = null, val workspaceError: String? = null,
     val workspaceLastSyncAt: Long = 0, val installing: Boolean = false,
     val installStep: Int = 0, val startedAtElapsedMs: Long = 0, val distribution: LinuxDistribution? = null,
+    val hasEnvironment: Boolean = false, val savedProject: Boolean = false, val removalPending: Boolean = false,
+    val aptMirror: String = "", val maintenanceReport: String? = null,
 )
 
 class RuntimeManager private constructor(context: Context) {
     private val app = context.applicationContext
     private val root = File(app.filesDir, "jiuli-runtime").apply { mkdirs() }
     private val guest = File(root, "ubuntu")
+    private val retiredGuest = File(root, "uninstall-pending")
+    private val savedProject = File(root, "saved-framework")
     private val cache = File(root, "downloads").apply { mkdirs() }
     private val marker = File(root, "installed-v1")
     private val preferences = app.getSharedPreferences("runtime", Context.MODE_PRIVATE)
     private val workspace = WorkspaceMirror(app)
-    private val mutable = MutableStateFlow(RuntimeState(installed = marker.isFile,
-        phase = if (marker.isFile) "已安装，未启动" else "尚未安装",
-        progress = if (marker.isFile) 1f else 0f, installStep = if (marker.isFile) 6 else 0,
+    private fun installedOnDisk() = marker.isFile && guest.isDirectory && !retiredGuest.exists()
+    private val mutable = MutableStateFlow(RuntimeState(installed = installedOnDisk(),
+        phase = if (retiredGuest.exists()) "卸载尚未完成" else if (installedOnDisk()) "已安装，未启动" else "尚未安装",
+        progress = if (installedOnDisk()) 1f else 0f, installStep = if (installedOnDisk()) 6 else 0,
         heapMb = preferences.getInt("heapMb", 512).coerceIn(128, 2048),
         workspaceName = workspace.displayName(),
         workspacePath = workspace.location(),
         workspaceLastSyncAt = preferences.getLong("workspaceLastSyncAt", 0),
         workspaceStatus = if (workspace.displayName() == null) "未选择共享文件夹" else "已授权，停止后同步文件",
-        distribution = existingDistribution()))
+        distribution = existingDistribution(), hasEnvironment = guest.isDirectory || retiredGuest.exists(),
+        removalPending = retiredGuest.exists(), savedProject = savedProject.isDirectory,
+        aptMirror = preferences.getString("activeAptMirror", "").orEmpty()))
     val state: StateFlow<RuntimeState> = mutable
     private val operations = Mutex()
     private val http = OkHttpClient.Builder().followRedirects(true).followSslRedirects(false)
@@ -96,7 +103,7 @@ class RuntimeManager private constructor(context: Context) {
         try {
             check(bot == null && !InteractiveTerminal.get(app).state.value.running) { "请先停止机器人与交互终端再同步工作区" }
             check(workspace.selectedTree() != null) { "请先选择共享文件夹" }
-            check(marker.isFile) { "请先安装运行环境" }
+            check(installedOnDisk()) { "请先安装运行环境" }
             mutable.update { it.copy(busy = true, workspaceError = null, workspaceStatus = "正在双向同步") }
             val directory = File(guest, "root/jiuli")
             exportPendingLocalFiles(directory)
@@ -191,7 +198,8 @@ class RuntimeManager private constructor(context: Context) {
     }
 
     internal suspend fun <T> withStoppedFiles(block: suspend () -> T): T = operations.withLock {
-        check(bot == null && !mutable.value.busy && !InteractiveTerminal.get(app).state.value.running) { "请先停止框架与交互终端，并等待当前文件操作结束" }
+        val terminal = InteractiveTerminal.get(app).state.value
+        check(bot == null && !mutable.value.busy && !terminal.running && !terminal.closing) { "请先停止框架与交互终端，并等待当前文件操作结束" }
         mutable.update { it.copy(busy = true) }
         try { block() } finally { mutable.update { it.copy(busy = false) } }
     }
@@ -205,7 +213,7 @@ class RuntimeManager private constructor(context: Context) {
     }
 
     internal fun openShell(script: String, terminal: Boolean = false, terminalColumns: Int = 100, terminalRows: Int = 28): Process {
-        check(marker.isFile) { "请先安装运行环境" }
+        check(installedOnDisk()) { "请先安装运行环境" }
         verifyNative()
         val builder = guestProcess(script)
         if (terminal) {
@@ -219,7 +227,7 @@ class RuntimeManager private constructor(context: Context) {
 
     suspend fun prepareProtocolQq(packageFile: File?) = withContext(Dispatchers.IO) {
         operations.withLock {
-            check(marker.isFile && bot == null && !mutable.value.busy) { "请先安装环境并停止框架，再部署 Linux QQ" }
+            check(installedOnDisk() && bot == null && !mutable.value.busy) { "请先安装环境并停止框架，再部署 Linux QQ" }
             mutable.update { it.copy(busy = true, phase = "准备协议运行依赖", error = null) }
             try {
                 runGuest("export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y --no-install-recommends xvfb xauth libnss3 libgbm1 libgtk-3-0t64 libasound2t64 libxss1 libxtst6 libsecret-1-0 libnotify4", 1800)
@@ -269,11 +277,106 @@ class RuntimeManager private constructor(context: Context) {
             .putString("mirrorImage", options.customImage).putBoolean("mirrorFallback", options.fallback).apply()
     }
 
+    suspend fun maintain(action: EnvironmentAction, options: LinuxInstallOptions?) = withContext(Dispatchers.IO) {
+        try {
+            mutable.update { it.copy(error = null, maintenanceReport = null, phase = "正在${action.label}") }
+            if (action == EnvironmentAction.UPDATE_FRAMEWORK) {
+                check(installedOnDisk()) { "请先安装运行环境" }
+                verifyMaintenanceIdle()
+                log("开始更新 JiuLi 框架")
+                val report = LocalManagement(app).changeVersion("framework", rollback = false)
+                mutable.update { it.copy(maintenanceReport = report.takeLast(3000)) }
+                report.lineSequence().take(30).forEach(::log)
+            } else withStoppedFiles {
+                verifyMaintenanceIdle()
+                log("开始${action.label}")
+                if (action == EnvironmentAction.UNINSTALL) {
+                    uninstallEnvironment()
+                } else {
+                    check(installedOnDisk()) { "请先安装运行环境" }
+                    verifyNative()
+                    val current = installOptions()
+                    when (action) {
+                        EnvironmentAction.CHECK_PACKAGES -> checkPackages()
+                        EnvironmentAction.INSTALL_BASE -> installLinuxDependencies(current, BASE_LINUX_PACKAGES)
+                        EnvironmentAction.INSTALL_MEDIA -> installLinuxDependencies(current, "ffmpeg")
+                        EnvironmentAction.INSTALL_BROWSER -> {
+                            require(current.distribution == LinuxDistribution.DEBIAN) {
+                                "Ubuntu 的 Chromium 依赖 Snap。请在 Debian 环境中安装 Chromium。"
+                            }
+                            installLinuxDependencies(current, "chromium fonts-noto-cjk")
+                        }
+                        EnvironmentAction.SWITCH_MIRROR -> switchAptMirror(requireNotNull(options).copy(distribution = current.distribution))
+                    }
+                }
+            }
+            mutable.update { it.copy(phase = when {
+                action != EnvironmentAction.UNINSTALL -> "${action.label}完成"
+                it.savedProject -> "环境已卸载，框架项目已保留"
+                else -> "环境已卸载"
+            }) }
+            log(mutable.value.phase)
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) {
+            val error = failure.message ?: "操作失败，请查看日志"
+            mutable.update { it.copy(error = error, phase = "${action.label}未完成") }
+            log("${action.label}失败：$error")
+        }
+    }
+
+    private fun verifyMaintenanceIdle() {
+        check(!ProtocolRuntime.get(app).state.value.let { it.busy || it.running }) {
+            "请先停止本机 NC / OneBot 服务与安装任务"
+        }
+    }
+
+    /** Detach the OS before deleting it. A restart can resume cleanup without following guest symlinks. */
+    private fun uninstallEnvironment() {
+        check(guest.isDirectory || Files.exists(retiredGuest.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) { "当前没有运行环境" }
+        if (guest.isDirectory) {
+            check(!Files.isSymbolicLink(guest.toPath()) && !retiredGuest.exists()) { "运行目录状态异常" }
+            val project = File(guest, "root/jiuli")
+            check(!project.exists() || !savedProject.exists()) { "已保留一份项目备份，请先完成恢复" }
+            check(guest.renameTo(retiredGuest)) { "无法移出 Linux 运行目录" }
+        }
+        mutable.update { it.copy(installed = false, distribution = null, removalPending = true, installStep = 0,
+            progress = 0f, startedAtElapsedMs = 0, aptMirror = "") }
+        Files.deleteIfExists(marker.toPath())
+        preferences.edit().remove("activeAptMirror").apply()
+        val retiredRoot = File(retiredGuest, "root")
+        val project = File(retiredRoot, "jiuli")
+        check(!Files.isSymbolicLink(retiredGuest.toPath()) &&
+            !Files.isSymbolicLink(retiredRoot.toPath()) && !Files.isSymbolicLink(project.toPath())) { "项目目录含异常链接，已保留原目录" }
+        if (project.exists()) {
+            check(project.isDirectory && !Files.exists(savedProject.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS) &&
+                project.renameTo(savedProject)) { "无法保留框架项目，已暂停卸载" }
+        }
+        mutable.update { it.copy(savedProject = savedProject.isDirectory) }
+        removeDisposableGuest(retiredGuest)
+        mutable.update { it.copy(hasEnvironment = false, removalPending = false) }
+    }
+
+    private fun restoreSavedProject() {
+        if (!savedProject.isDirectory) return
+        val destination = frameworkDirectory()
+        check(!Files.isSymbolicLink(savedProject.toPath()) &&
+            !Files.isSymbolicLink(destination.parentFile!!.toPath()) &&
+            !Files.exists(destination.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) { "当前运行目录已有框架文件，请检查后再恢复保留的项目" }
+        File(guest, ".jiuli-project-restored").writeText("1\n")
+        check(savedProject.renameTo(destination)) { "无法恢复保留的框架项目" }
+        mutable.update { it.copy(savedProject = false) }
+        log("已恢复保留的框架项目，将重新核对 Node 依赖")
+    }
+
     suspend fun install() = withContext(Dispatchers.IO) {
         if (!operations.tryLock()) return@withContext
         installJob = currentCoroutineContext().job
         try {
             check(bot == null) { "请先停止机器人" }
+            check(!retiredGuest.exists()) { "请先在环境维护中完成卸载" }
+            val terminal = InteractiveTerminal.get(app).state.value
+            check(!terminal.running && !terminal.closing) { "请先结束交互终端" }
+            verifyMaintenanceIdle()
             mutable.update { it.copy(busy = true, installing = true, error = null, workspaceError = null) }
             stage("1/6 校验原生运行工具", 0f)
             verifyNative()
@@ -301,7 +404,7 @@ class RuntimeManager private constructor(context: Context) {
                 val archive = download(asset, distro.archive, .05f, .25f, imageUrls.distinct())
                 stage("3/6 解包系统镜像", .30f)
                 val staging = File(root, "ubuntu.staging")
-                removeStaging(staging)
+                removeDisposableGuest(staging)
                 val progress: (Int) -> Unit = { count ->
                     currentCoroutineContextCheck()
                     if (count % 500 == 0) log("已解包 $count 个条目")
@@ -311,6 +414,7 @@ class RuntimeManager private constructor(context: Context) {
                     File(staging, ".jiuli-debian").writeText("trixie\n")
                 } else SafeTar.extractGzip(archive, staging, progress)
                 check(staging.renameTo(guest)) { "无法完成系统目录原子切换" }
+                mutable.update { it.copy(hasEnvironment = true) }
             }
             File(guest, "root").mkdirs()
             File(guest, "tmp").mkdirs()
@@ -322,6 +426,7 @@ class RuntimeManager private constructor(context: Context) {
             download(sources.getJSONObject("node"), "node.tar.gz", .60f, .15f)
             runGuest("tar -xzf /host-downloads/node.tar.gz --strip-components=1 -C /usr/local && node --version && npm install -g pnpm@10.11.0", 900)
             stage("6/6 安装 JiuLi 框架与依赖", .80f)
+            restoreSavedProject()
             runGuest("""
                 if [ ! -f /root/jiuli/package.json ]; then
                   mkdir -p /root/jiuli
@@ -337,11 +442,16 @@ class RuntimeManager private constructor(context: Context) {
                     sleep ${'$'}((attempt * 2))
                     attempt=${'$'}((attempt + 1))
                   done
-                  git checkout -f FETCH_HEAD
+                  git checkout --detach FETCH_HEAD
                 fi
                 cd /root/jiuli
                 test -f package.json
-                PUPPETEER_SKIP_DOWNLOAD=1 pnpm install --no-frozen-lockfile
+                if [ -f /.jiuli-project-restored ]; then
+                  PUPPETEER_SKIP_DOWNLOAD=1 pnpm install --force --no-frozen-lockfile
+                  rm -f /.jiuli-project-restored
+                else
+                  PUPPETEER_SKIP_DOWNLOAD=1 pnpm install --no-frozen-lockfile
+                fi
                 node --version
                 pnpm --version
             """.trimIndent(), 2400)
@@ -374,7 +484,7 @@ class RuntimeManager private constructor(context: Context) {
         operations.withLock {
             if (bot != null) return@withContext
             try {
-                check(marker.isFile) { "请先安装运行环境" }; verifyNative()
+                check(installedOnDisk()) { "请先安装运行环境" }; verifyNative()
                 check(!InteractiveTerminal.get(app).state.value.running) { "启动前请先结束交互终端，以便安全导入共享文件" }
                 mutable.update { it.copy(busy = workspace.selectedTree() != null, error = null, phase = "正在导入共享工作区") }
                 importWorkspace()
@@ -460,7 +570,7 @@ class RuntimeManager private constructor(context: Context) {
     suspend fun command(command: String) = withContext(Dispatchers.IO) {
         if (!operations.tryLock()) return@withContext
         try {
-            check(marker.isFile) { "请先安装运行环境" }
+            check(installedOnDisk()) { "请先安装运行环境" }
             check(command.isNotBlank() && command.length <= 4096) { "命令不能为空或超过 4096 字符" }
             mutable.update { it.copy(busy = true, error = null) }
             log("执行用户终端命令")
@@ -565,35 +675,85 @@ class RuntimeManager private constructor(context: Context) {
                 "Acquire::https::Timeout \"20\";\nAcquire::http::Timeout \"20\";\nAcquire::Languages \"none\";\n")
     }
 
-    private suspend fun installLinuxDependencies(options: LinuxInstallOptions) {
+    private suspend fun installLinuxDependencies(options: LinuxInstallOptions, packages: String = BASE_LINUX_PACKAGES) {
+        val selected = prepareApt(options, packages)
+        runGuest("export DEBIAN_FRONTEND=noninteractive; $managedApt install -y --no-download --no-remove --no-install-recommends $packages", 1200)
+        activateAptSources(selected)
+    }
+
+    private val managedApt get() = "apt-get -o Dir::Etc::sourcelist=/etc/apt/jiuli-install.list -o Dir::Etc::sourceparts=-"
+
+    private suspend fun prepareApt(options: LinuxInstallOptions, packages: String = ""): LinuxMirror {
+        options.validate()
         val sources = File(guest, "etc/apt/jiuli-install.list")
-        val apt = "apt-get -o Dir::Etc::sourcelist=/etc/apt/jiuli-install.list -o Dir::Etc::sourceparts=-"
-        val packages = "ca-certificates git libatomic1 libstdc++6 python3 make g++ redis-server"
+        val apt = managedApt
         val mirrors = options.mirrors()
         for ((index, mirror) in mirrors.withIndex()) {
-            sources.writeText(options.packageSources(mirror, abi))
+            writeAptFile(sources, options.packageSources(mirror, abi))
             log("APT 软件源 · ${index + 1}/${mirrors.size} · ${mirror.label}")
             try {
-                runGuest("$apt update && $apt install -y -d --no-install-recommends $packages", 600)
+                val download = if (packages.isBlank()) "" else " && $apt install -y -d --no-remove --no-install-recommends $packages"
+                runGuest("$apt -o APT::Get::List-Cleanup=false update$download", if (packages.isBlank()) 240 else 900)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) {
                 log("APT 索引或软件包下载失败：${mirror.label} · ${failure.message}")
                 if (index == mirrors.lastIndex) throw failure
                 continue
             }
-            runGuest("export DEBIAN_FRONTEND=noninteractive; $apt install -y --no-download --no-install-recommends $packages", 900)
-            val sourceDir = File(guest, "etc/apt/sources.list.d")
-            for (name in listOf("ubuntu.sources", "debian.sources")) {
-                val vendor = File(sourceDir, name)
-                val backup = File(sourceDir, "$name.jiuli-original")
-                if (vendor.isFile && !backup.exists()) check(vendor.renameTo(backup)) { "无法备份默认 APT 源" }
-            }
-            val list = File(guest, "etc/apt/sources.list")
-            val backup = File(guest, "etc/apt/sources.list.jiuli-original")
-            if (list.isFile && !backup.exists()) list.copyTo(backup)
-            list.writeText(sources.readText())
-            return
+            return mirror
         }
+        error("没有可用的 APT 源")
+    }
+
+    private suspend fun switchAptMirror(options: LinuxInstallOptions) {
+        val selected = prepareApt(options.copy(fallback = false))
+        activateAptSources(selected)
+        saveInstallOptions(options)
+        mutable.update { it.copy(maintenanceReport = "已验证签名索引，当前软件源为 ${selected.label}") }
+    }
+
+    private fun activateAptSources(selected: LinuxMirror) {
+        val sourceDir = File(guest, "etc/apt/sources.list.d")
+        check(sourceDir.canonicalFile.toPath().startsWith(guest.canonicalFile.toPath()))
+        for (name in listOf("ubuntu.sources", "debian.sources")) {
+            val vendor = File(sourceDir, name)
+            val backup = File(sourceDir, "$name.jiuli-original")
+            if (vendor.isFile && !backup.exists()) check(vendor.renameTo(backup)) { "无法备份默认 APT 源" }
+        }
+        val list = File(guest, "etc/apt/sources.list")
+        val backup = File(guest, "etc/apt/sources.list.jiuli-original")
+        check(!Files.isSymbolicLink(backup.toPath()))
+        if (list.isFile && !backup.exists()) list.copyTo(backup)
+        writeAptFile(list, File(guest, "etc/apt/jiuli-install.list").readText())
+        preferences.edit().putString("activeAptMirror", selected.label).apply()
+        mutable.update { it.copy(aptMirror = selected.label) }
+        log("已启用 APT 源：${selected.label}")
+    }
+
+    private fun writeAptFile(file: File, text: String) {
+        require(file.parentFile!!.canonicalFile.toPath().startsWith(guest.canonicalFile.toPath()) &&
+            !Files.isSymbolicLink(file.toPath())) { "APT 配置路径异常" }
+        val atomic = android.util.AtomicFile(file)
+        val stream = atomic.startWrite()
+        try { stream.write(text.toByteArray(Charsets.UTF_8)); atomic.finishWrite(stream) }
+        catch (failure: Exception) { atomic.failWrite(stream); throw failure }
+    }
+
+    private suspend fun checkPackages() {
+        val packages = if (existingDistribution() == LinuxDistribution.DEBIAN) "$BASE_LINUX_PACKAGES ffmpeg chromium"
+            else "$BASE_LINUX_PACKAGES ffmpeg"
+        val buffer = mutableListOf<String>()
+        runGuest("""
+            apt-get update
+            echo JIULI_DEPENDENCY_REPORT
+            node --version
+            pnpm --version
+            apt-cache policy $packages | awk '/^[^ ]/{print} /^  (Installed|Candidate):/{print}'
+        """.trimIndent(), 240) { line ->
+            if (line == "JIULI_DEPENDENCY_REPORT" || buffer.isNotEmpty()) buffer += line
+        }
+        mutable.update { it.copy(maintenanceReport = "Node.js / pnpm 与软件包版本\n" + buffer.drop(1).joinToString("\n")
+            .replace("Installed:", "已安装：").replace("Candidate:", "候选版本：").replace("(none)", "无")) }
     }
 
     private fun guestProcess(script: String): ProcessBuilder {
@@ -617,7 +777,7 @@ class RuntimeManager private constructor(context: Context) {
         }
     }
 
-    private suspend fun runGuest(script: String, timeoutSeconds: Int) = coroutineScope {
+    private suspend fun runGuest(script: String, timeoutSeconds: Int, onLine: (String) -> Unit = {}) = coroutineScope {
         currentCoroutineContext().ensureActive()
         val process = guestProcess(script).start(); task = process
         process.outputStream.close()
@@ -630,7 +790,7 @@ class RuntimeManager private constructor(context: Context) {
         val timer = Timer(true)
         timer.schedule(object : TimerTask() { override fun run() { timedOut.set(true); terminate(process) } }, timeoutSeconds * 1000L)
         try {
-            process.inputStream.bufferedReader().useLines { lines -> lines.forEach { owner.ensureActive(); log(it) } }
+            process.inputStream.bufferedReader().useLines { lines -> lines.forEach { owner.ensureActive(); log(it); onLine(it) } }
             val exit = process.waitFor()
             check(!timedOut.get()) { "执行超时，可重试当前安装步骤" }
             currentCoroutineContextCheck()
@@ -643,9 +803,10 @@ class RuntimeManager private constructor(context: Context) {
         if (process.isAlive) { process.destroy(); if (!process.waitFor(8, TimeUnit.SECONDS)) { process.destroyForcibly(); process.waitFor(2, TimeUnit.SECONDS) } }
     }
 
-    private fun removeStaging(directory: File) {
-        check(directory.absoluteFile == File(root, "ubuntu.staging").absoluteFile)
-        if (!directory.exists()) return
+    private fun removeDisposableGuest(directory: File) {
+        check(directory.absoluteFile in setOf(File(root, "ubuntu.staging").absoluteFile, retiredGuest.absoluteFile))
+        if (!Files.exists(directory.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) return
+        check(!Files.isSymbolicLink(directory.toPath()))
         Files.walkFileTree(directory.toPath(), object : SimpleFileVisitor<Path>() {
             override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult { Files.delete(file); return FileVisitResult.CONTINUE }
             override fun postVisitDirectory(dir: Path, error: java.io.IOException?): FileVisitResult { if (error != null) throw error; Files.delete(dir); return FileVisitResult.CONTINUE }

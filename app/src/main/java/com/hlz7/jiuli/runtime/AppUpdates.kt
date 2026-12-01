@@ -6,6 +6,7 @@ import android.os.Build
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import java.io.File
 import java.security.MessageDigest
@@ -14,6 +15,7 @@ data class AppUpdateState(
     val busy: Boolean = false, val phase: String = "", val progress: Float = 0f,
     val releases: List<SourceRelease> = emptyList(), val error: String? = null, val apk: File? = null,
     val unread: Boolean = false, val availableTag: String? = null,
+    val autoInstall: Boolean = false, val pendingInstaller: Boolean = false, val apkTag: String? = null,
 )
 
 internal object UpdateVersion {
@@ -31,10 +33,11 @@ internal object UpdateVersion {
 
 class AppUpdates internal constructor(context: Context,
     private val releaseLookup: (suspend (ProtocolSource) -> List<SourceRelease>)? = null,
-    noticeStore: String = "update-notices") {
+    noticeStore: String = "update-notices", behaviorStore: String = "update-behavior") {
     private val app = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val mutable = MutableStateFlow(AppUpdateState())
+    private val behavior = app.getSharedPreferences(behaviorStore, Context.MODE_PRIVATE)
+    private val mutable = MutableStateFlow(AppUpdateState(autoInstall = behavior.getBoolean("autoInstall", false)))
     val state: StateFlow<AppUpdateState> = mutable
     private var job: Job? = null
     private var downloads: GitHubSources? = null
@@ -43,6 +46,21 @@ class AppUpdates internal constructor(context: Context,
     private val noticeLock = Any()
     private var viewing = false
     private var noticeKey: String? = null
+    private var lastAutomaticCheck: Long? = null
+    fun setAutoInstall(enabled: Boolean) {
+        behavior.edit().putBoolean("autoInstall", enabled).apply()
+        mutable.update { it.copy(autoInstall = enabled, pendingInstaller = enabled && it.pendingInstaller) }
+    }
+    fun claimInstaller(): File? {
+        val old = mutable.getAndUpdate { if (it.busy) it else it.copy(pendingInstaller = false) }
+        return old.apk?.takeIf { old.autoInstall && old.pendingInstaller && !old.busy && it.isFile }
+    }
+    fun checkOnForeground() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (mutable.value.busy || mutable.value.pendingInstaller || lastAutomaticCheck?.let { now - it < 15 * 60_000 } == true) return
+        lastAutomaticCheck = now
+        check()
+    }
     fun onUpdatePage(visible: Boolean) = synchronized(noticeLock) {
         viewing = visible
         val key = noticeKey
@@ -52,9 +70,9 @@ class AppUpdates internal constructor(context: Context,
             mutable.update { it.copy(unread = false) }
         }
     }
-    fun reset() { if (!mutable.value.busy) mutable.value = AppUpdateState() }
+    fun reset() { mutable.update { if (it.busy) it else AppUpdateState(autoInstall = it.autoInstall) } }
     internal fun forgetMissingApk() = mutable.update { state ->
-        if (state.apk?.isFile == false) state.copy(apk = null, phase = "已清理下载的更新包") else state
+        if (state.apk?.isFile == false) state.copy(apk = null, apkTag = null, pendingInstaller = false, phase = "已清理下载的更新包") else state
     }
     fun check() {
         if (mutable.value.busy) return
@@ -82,9 +100,10 @@ class AppUpdates internal constructor(context: Context,
     }
     fun download(release: SourceRelease, asset: ReleaseAsset, checksum: String) {
         check(!mutable.value.busy)
-        mutable.update { it.copy(busy = true, phase = "正在下载更新", error = null, apk = null, progress = 0f) }
+        mutable.update { it.copy(busy = true, phase = "正在下载更新", error = null, apk = null, apkTag = null, progress = 0f, pendingInstaller = false) }
         RuntimeService.request(app, RuntimeService.ACTION_KEEP)
         job = scope.launch {
+            var completed = false
             try {
                 require(asset.name.endsWith(".apk", true)) { "请选择 APK 安装包" }
                 val source = preferences(app).load()
@@ -97,10 +116,17 @@ class AppUpdates internal constructor(context: Context,
                 val apk = File(directory, "JiuLi-update.apk")
                 downloaded.copyTo(apk, overwrite = true)
                 validate(apk)
-                mutable.update { it.copy(apk = apk, phase = "SHA-256、包名与签名已验证，可以安装", progress = 1f) }
+                // Publish the installer request together with the completed download state.
+                // A foreground check that starts next must not lose the downloaded APK.
+                downloads = null
+                completed = true
+                mutable.update { it.copy(apk = apk, apkTag = release.tag, busy = false, pendingInstaller = it.autoInstall,
+                    phase = "SHA-256、包名与签名已验证，可以安装", progress = 1f) }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { if (currentCoroutineContext().isActive) mutable.update { it.copy(error = failure.message ?: "更新下载失败") } }
-            finally { downloads = null; mutable.update { it.copy(busy = false) } }
+            finally {
+                if (!completed) { downloads = null; mutable.update { it.copy(busy = false) } }
+            }
         }
     }
     fun cancel() {

@@ -9,13 +9,21 @@ const terminal = new Terminal({
   fontSize: initial.fontSize || 14,
   fontFamily: "monospace",
   allowProposedApi: false,
-  theme: initial.dark
-    ? { background: "#111827", foreground: "#E5E7EB", cursor: "#93C5FD" }
-    : { background: "#F8FAFC", foreground: "#1F2937", cursor: "#5261C9" },
 });
-terminal.options.theme = {...terminal.options.theme, red: initial.dark ? "#FF8994" : "#B42332",
-  green: initial.dark ? "#98D8AD" : "#226A43", blue: initial.dark ? "#8FB8FF" : "#2859A3",
-  yellow: initial.dark ? "#F1D08A" : "#8A5A12", magenta: initial.dark ? "#D2AAFF" : "#7350A0"};
+function setAppearance(background, dark) {
+  const foreground = dark ? "#FFFFFF" : "#101014";
+  terminal.options.theme = {
+    background, foreground, cursor: dark ? "#C3D7FF" : "#3446A5",
+    red: dark ? "#FF8994" : "#8D1220", green: dark ? "#98D8AD" : "#145330",
+    blue: dark ? "#8FB8FF" : "#1A4587", yellow: dark ? "#F1D08A" : "#664409",
+    magenta: dark ? "#D2AAFF" : "#552976",
+  };
+  for (const node of [document.documentElement, document.body]) {
+    node.style.backgroundColor = background;
+    node.style.color = foreground;
+  }
+}
+setAppearance(initial.background || (initial.dark ? "#000000" : "#F8FAFC"), initial.dark);
 terminal.options.scrollback = 10000;
 const root = document.getElementById("root");
 const fit = new FitAddon();
@@ -31,7 +39,7 @@ style.textContent = `
   #root {touch-action:none;padding:6px}
   #terminal-copy {position:absolute;inset:0;margin:0;padding:12px;overflow:auto;white-space:pre-wrap;
     overflow-wrap:anywhere;font-family:monospace;line-height:1.45;touch-action:pan-y;user-select:text;
-    -webkit-user-select:text;background:${initial.dark ? "#111827" : "#F8FAFC"};color:${initial.dark ? "#E5E7EB" : "#1F2937"}}
+    -webkit-user-select:text;background:inherit;color:inherit}
 `;
 document.head.appendChild(style);
 const copyView = document.createElement("pre");
@@ -65,6 +73,7 @@ function selectionMode(enabled) {
   } else { window.getSelection()?.removeAllRanges(); resize(); }
 }
 window.JiuLiTerminal = {
+  setAppearance,
   clear: () => terminal.clear(),
   focus: () => terminal.focus(),
   text,

@@ -169,7 +169,12 @@ class GitHubSources(context: Context) {
     private fun json(url: String, token: String): JSONObject = JSONObject(text(url, token))
     private fun jsonArray(url: String, token: String): JSONArray = JSONArray(text(url, token))
     private fun text(url: String, token: String): String = response(url, token, false).use {
-        check(it.isSuccessful) { apiError(it.code) }
+        check(it.isSuccessful) {
+            if (it.code == 429 || (it.code == 403 && it.header("X-RateLimit-Remaining") == "0")) {
+                if (token.isBlank()) "GitHub 匿名请求额度已用尽，请稍后重试或配置自己的访问令牌"
+                else "GitHub API 请求额度已用尽，请稍后重试"
+            } else apiError(it.code)
+        }
         val body = it.body ?: error("GitHub 返回为空")
         check(!body.source().request(8L * 1024 * 1024 + 1)) { "GitHub 元数据超过限制" }
         body.string()

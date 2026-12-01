@@ -94,11 +94,14 @@ fun SettingsScreen(state: RuntimeState, protocols: ProtocolUiState, appearance: 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf(2, 4, 8).forEach { size -> FilterChip(appearance.editorTabSize == size, { onAppearance(appearance.copy(editorTabSize = size)) }, { Text("$size 空格") }) } }
                     SizePreference("终端字号", consoleStyle.terminalSize ?: appearance.terminalFontSize, 8..28, console::terminalSize)
                     SizePreference("日志字号", consoleStyle.logSize, 8..28, console::logSize)
-                    OutlinedButton({ colorDialog = true }) { Text("自定义日志背景") }
+                    OutlinedButton({ colorDialog = true }) { Text("日志背景") }
+                    var terminalColors by remember { mutableStateOf(false) }
+                    OutlinedButton({ terminalColors = true }) { Text("终端背景") }
+                    if (terminalColors) ConsoleColorDialog(terminal = true) { terminalColors = false }
                     Text("代码编辑器提供兼容文本模式，可在设备 WebView 不兼容时继续查看与保存文件。", style = MaterialTheme.typography.bodySmall)
                 }
                 SettingPage.STORAGE -> Unit
-                SettingPage.UPDATES -> { AppUpdateSourcePanel(); AppUpdatePanel() }
+                SettingPage.UPDATES -> { AppUpdatePanel(); AppUpdateSourcePanel() }
                 SettingPage.WORKSPACE -> WorkspaceCard(state, workspace)
                 SettingPage.RUNTIME -> Panel {
                     SectionHeading("Node.js 堆内存上限", "下次启动框架时生效")

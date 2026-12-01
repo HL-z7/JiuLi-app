@@ -18,12 +18,14 @@ class DisplayUpdateChecks(private val owner: Instrumentation) {
             console.logSize(19)
             console.terminalSize(23)
             console.logColor(0xFF17212F)
+            console.terminalColor(0xFF251942)
             check(settings.getInt("logSize", 0) == 19 && settings.getInt("terminalSize", 0) == 23)
-            check(settings.getLong("logColor", 0) == 0xFF17212F)
+            check(settings.getLong("logColor", 0) == 0xFF17212F && settings.getLong("terminalColor", 0) == 0xFF251942)
         } finally {
             console.logSize(old.logSize)
             console.terminalSize(old.terminalSize ?: 14)
             console.logColor(old.logColor)
+            console.terminalColor(old.terminalColor)
         }
 
         val noticeName = "update-notice-test"
@@ -35,7 +37,14 @@ class DisplayUpdateChecks(private val owner: Instrumentation) {
                 listOf(SourceRelease(available, "", "", false,
                     listOf(ReleaseAsset(10, "JiuLi.apk", 1, "", "", ""))))
             }
-            val updates = AppUpdates(context, lookup, noticeName)
+            val updates = AppUpdates(context, lookup, noticeName, noticeName)
+            updates.setAutoInstall(true)
+            updates.reset()
+            check(updates.state.value.autoInstall && updates.claimInstaller() == null)
+            val restored = AppUpdates(context, lookup, noticeName, noticeName)
+            check(restored.state.value.autoInstall)
+            restored.setAutoInstall(false)
+            check(!AppUpdates(context, lookup, noticeName, noticeName).state.value.autoInstall)
             suspend fun checkVersion(agent: AppUpdates): AppUpdateState {
                 agent.check()
                 return withTimeout(5000) { agent.state.first { !it.busy } }

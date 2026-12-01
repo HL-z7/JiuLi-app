@@ -15,6 +15,18 @@ enum class LinuxMirror(val label: String, val host: String = "") {
     CUSTOM("自定义"),
 }
 
+enum class EnvironmentAction(val label: String) {
+    UPDATE_FRAMEWORK("更新 JiuLi 框架"),
+    CHECK_PACKAGES("检查依赖与可用更新"),
+    INSTALL_BASE("安装基础依赖"),
+    INSTALL_MEDIA("安装 / 更新 FFmpeg"),
+    INSTALL_BROWSER("安装 / 更新 Chromium"),
+    SWITCH_MIRROR("切换 APT 软件源"),
+    UNINSTALL("卸载运行环境"),
+}
+
+internal const val BASE_LINUX_PACKAGES = "ca-certificates git libatomic1 libstdc++6 python3 make g++ redis-server"
+
 data class LinuxInstallOptions(
     val distribution: LinuxDistribution = LinuxDistribution.UBUNTU,
     val mirror: LinuxMirror = LinuxMirror.OFFICIAL,

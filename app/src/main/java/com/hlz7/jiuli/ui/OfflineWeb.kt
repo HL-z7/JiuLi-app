@@ -21,9 +21,10 @@ internal interface OfflineBridge {
 
 /** A small HTML host and allowlisted local resources, independent of WebView data-URL size limits. */
 @SuppressLint("SetJavaScriptEnabled")
-internal fun offlineWeb(context: Context, script: String, dark: Boolean, bridge: OfflineBridge): WebView {
+internal fun offlineWeb(context: Context, script: String, dark: Boolean, bridge: OfflineBridge, consoleBackground: String? = null): WebView {
     require(script in setOf("editor", "terminal"))
-    val background = if (dark) "#111827" else "#F8FAFC"
+    val background = consoleBackground?.takeIf { it.matches(Regex("#[0-9A-Fa-f]{6}")) }
+        ?: if (dark) "#111827" else "#F8FAFC"
     val foreground = if (dark) "#E5E7EB" else "#1F2937"
     val html = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
         <meta name="color-scheme" content="${if (dark) "dark" else "light"}">

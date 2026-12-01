@@ -44,6 +44,24 @@ class RuntimeService : Service() {
                 scope.launch { manager.stop(); finishOperation(owned) }
             }
             ACTION_CANCEL -> manager.cancelInstall()
+            ACTION_MAINTENANCE -> {
+                val action = EnvironmentAction.entries.firstOrNull { it.name == intent.getStringExtra("operation") }
+                    ?: return START_NOT_STICKY
+                val mirror = LinuxMirror.entries.firstOrNull { it.name == intent.getStringExtra("mirror") }
+                val options = mirror?.let {
+                    manager.installOptions().copy(mirror = it, customPackages = intent.getStringExtra("customPackages").orEmpty(),
+                        customSecurity = intent.getStringExtra("customSecurity").orEmpty(), fallback = intent.getBooleanExtra("fallback", true))
+                }
+                startForeground(NOTIFICATION_ID, notification(action.label))
+                if (operating || manager.state.value.busy) { monitorWork(); return START_NOT_STICKY }
+                operating = true
+                val owned = ++generation
+                monitorWork()
+                scope.launch {
+                    try { manager.maintain(action, options) }
+                    finally { finishOperation(owned) }
+                }
+            }
             ACTION_INSTALL, ACTION_START, ACTION_RESTART -> {
                 val restart = intent.action == ACTION_RESTART
                 if (manager.state.value.busy || (!restart && (operating || manager.state.value.running))) return START_NOT_STICKY
@@ -109,6 +127,16 @@ class RuntimeService : Service() {
         const val ACTION_STOP = "com.hlz7.jiuli.runtime.STOP"
         const val ACTION_CANCEL = "com.hlz7.jiuli.runtime.CANCEL"
         const val ACTION_KEEP = "com.hlz7.jiuli.runtime.KEEP"
+        private const val ACTION_MAINTENANCE = "com.hlz7.jiuli.runtime.MAINTENANCE"
+
+        fun maintenance(context: Context, action: EnvironmentAction, options: LinuxInstallOptions? = null) {
+            val intent = Intent(context, RuntimeService::class.java).setAction(ACTION_MAINTENANCE)
+                .putExtra("operation", action.name)
+            if (options != null) intent.putExtra("mirror", options.mirror.name)
+                .putExtra("customPackages", options.customPackages).putExtra("customSecurity", options.customSecurity)
+                .putExtra("fallback", options.fallback)
+            context.startForegroundService(intent)
+        }
 
         fun request(context: Context, action: String) {
             val intent = Intent(context, RuntimeService::class.java).setAction(action)

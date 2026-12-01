@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.hlz7.jiuli.protocol.ProtocolController
 import com.hlz7.jiuli.runtime.RuntimeManager
 import com.hlz7.jiuli.runtime.RuntimeService
@@ -85,7 +86,7 @@ fun JiuLiApp(runtime: RuntimeManager, protocols: ProtocolController, appearance:
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(updates, lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_START) updates.check()
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_START) updates.checkOnForeground()
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -102,6 +103,15 @@ fun JiuLiApp(runtime: RuntimeManager, protocols: ProtocolController, appearance:
     }
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(updates, lifecycleOwner, context) {
+        lifecycleOwner.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            updates.state.collect { ready ->
+                if (ready.pendingInstaller && !ready.busy) updates.claimInstaller()?.let { apk ->
+                    openVerifiedInstaller(context, apk, automatic = true)?.let { snackbar.showSnackbar(it) }
+                }
+            }
+        }
+    }
     var pendingStart by remember { mutableStateOf<String?>(null) }
     fun requestStart(action: String) {
         val terminal = InteractiveTerminal.get(context).state.value

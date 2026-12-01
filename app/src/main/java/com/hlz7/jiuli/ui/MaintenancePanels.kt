@@ -2,7 +2,6 @@ package com.hlz7.jiuli.ui
 
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -14,6 +13,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -120,6 +121,20 @@ fun StoragePanel(onDismiss: () -> Unit) {
         }) { Text("确认清理") } }, dismissButton = { TextButton(onClick = { confirm = false }) { Text("保留") } })
 }
 
+internal fun openVerifiedInstaller(context: android.content.Context, apk: java.io.File, automatic: Boolean): String? = try {
+    if (!apk.isFile) {
+        "安装包已清理，请重新下载"
+    } else if (!context.packageManager.canRequestPackageInstalls()) {
+        if (!automatic) context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")))
+        "请在更新页授权安装来源，再点击安装"
+    } else {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", apk)
+        context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        null
+    }
+} catch (failure: Exception) { failure.message ?: "无法打开系统安装程序" }
+
 @Composable
 fun AppUpdatePanel() {
     val context = LocalContext.current
@@ -128,36 +143,64 @@ fun AppUpdatePanel() {
     var selected by remember { mutableStateOf<Pair<SourceRelease, ReleaseAsset>?>(null) }
     var checksum by remember { mutableStateOf("") }
     var message by remember { mutableStateOf<String?>(null) }
+    var history by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val current = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
+    val releases = remember(state.releases) {
+        state.releases.filter { UpdateVersion.parse(it.tag) != null }.sortedWith { a, b -> UpdateVersion.compare(b.tag, a.tag) ?: 0 }
+    }
+    fun offer(release: SourceRelease, asset: ReleaseAsset) {
+        message = null
+        if (asset.sha256.matches(Regex("[a-fA-F0-9]{64}"))) updates.download(release, asset, asset.sha256)
+        else { selected = release to asset; checksum = asset.sha256 }
+    }
     Panel {
         SectionHeading("JiuLi App 更新", "当前版本 $current")
         if (state.phase.isNotBlank()) Text(state.phase, style = MaterialTheme.typography.bodySmall)
         (message ?: state.error)?.let { ErrorNotice(it) }
+        val apk = state.apk
+        if (apk != null && !state.busy) Button(onClick = {
+            message = openVerifiedInstaller(context, apk, automatic = false)
+        }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Rounded.InstallMobile, null); Spacer(Modifier.width(8.dp)); Text("安装已验证的更新") }
         if (state.busy) {
             LinearProgressIndicator(progress = { state.progress }, modifier = Modifier.fillMaxWidth())
             TextButton(onClick = updates::cancel) { Text("取消") }
         } else OutlinedButton(onClick = updates::check) { Icon(Icons.Rounded.SystemUpdate, null); Spacer(Modifier.width(7.dp)); Text("检查更新") }
-        state.releases.take(5).forEach { release ->
-            Text(release.name.ifBlank { release.tag }, style = MaterialTheme.typography.titleSmall)
-            Text(release.notes.take(600), style = MaterialTheme.typography.bodySmall, maxLines = 6)
-            release.assets.filter { it.name.endsWith(".apk", true) }.forEach { asset ->
-                TextButton(onClick = { selected = release to asset; checksum = asset.sha256 }, enabled = !state.busy) {
-                    Text("${asset.name} · ${formatBytes(asset.size)}")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("下载完成后跳转安装", style = MaterialTheme.typography.titleSmall)
+                Text("验证通过后打开系统安装页，由你确认安装。", style = MaterialTheme.typography.bodySmall)
+            }
+            Switch(state.autoInstall, updates::setAutoInstall,
+                modifier = Modifier.padding(start = 8.dp).semantics { contentDescription = "下载后自动打开安装页" })
+        }
+        releases.firstOrNull { it.assets.any { asset -> asset.name.endsWith(".apk", true) } }?.let { newest ->
+            Text("最新可安装版本 · ${newest.tag}", style = MaterialTheme.typography.titleMedium)
+            if ((UpdateVersion.compare(newest.tag, current) ?: 0) > 0 && state.apkTag != newest.tag) {
+                newest.assets.filter { it.name.endsWith(".apk", true) }.forEach { asset ->
+                    FilledTonalButton(onClick = { offer(newest, asset) }, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Rounded.Download, null); Spacer(Modifier.width(8.dp))
+                        Text("下载 ${asset.name} · ${formatBytes(asset.size)}")
+                    }
+                }
+            }
+            if (newest.notes.isNotBlank()) Text(newest.notes.take(900), style = MaterialTheme.typography.bodySmall, maxLines = 8)
+            val older = releases.filter { (UpdateVersion.compare(it.tag, newest.tag) ?: 0) < 0 }
+            if (older.isNotEmpty()) {
+                TextButton({ history = !history }) {
+                    Icon(if (history) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null)
+                    Text("历史版本（${older.size}）")
+                }
+                androidx.compose.animation.AnimatedVisibility(history) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        older.forEach { release ->
+                            HorizontalDivider()
+                            Text(release.name.ifBlank { release.tag }, style = MaterialTheme.typography.titleSmall)
+                            Text(release.notes.take(600), style = MaterialTheme.typography.bodySmall, maxLines = 6)
+                        }
+                    }
                 }
             }
         }
-        if (state.apk != null && !state.busy) Button(onClick = {
-            try {
-                if (Build.VERSION.SDK_INT >= 26 && !context.packageManager.canRequestPackageInstalls()) {
-                    context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")))
-                    message = "授权安装来源后，返回再次点击安装"
-                } else {
-                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", state.apk!!)
-                    context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-                }
-            } catch (failure: Exception) { message = failure.message ?: "无法打开安装程序" }
-        }) { Text("安装已验证的更新") }
         Text("使用本页独立的更新源配置。下载后校验 SHA-256、包名、版本号与签名。",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -198,6 +241,8 @@ fun AppUpdateSourcePanel() {
             Checkbox(removeKey, { removeKey = it }); Text("移除已保存的更新密钥")
         }
         Text("代理支持前缀、{url}、{encodedUrl}。默认代理用于公开附件，私库默认直连。密钥加密保存，仅发送给 GitHub API。", style = MaterialTheme.typography.bodySmall)
+        Text("建议填写自己的 GitHub 访问令牌。匿名请求的额度较低，频繁检查或多人共用网络时更容易触发限流。私有仓库需要有读取权限的令牌。",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
                 try {

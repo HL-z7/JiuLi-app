@@ -61,6 +61,7 @@ fun EnvironmentScreen(state: RuntimeState, runtime: RuntimeManager, onInstall: (
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     val overview = rememberLazyListState()
+    val showMaintenance = state.hasEnvironment || state.savedProject
     val duration = motionDuration(235)
     val entrance = remember(tab) { Animatable(if (duration == 0) 1f else 0f) }
     val travel = LocalAppearance.current.motion.travel
@@ -71,7 +72,9 @@ fun EnvironmentScreen(state: RuntimeState, runtime: RuntimeManager, onInstall: (
         Column(Modifier.padding(horizontal = 12.dp)) {
             WorkspaceHeader(when (tab) { 1 -> "运行日志"; 2 -> "交互终端"; else -> "运行环境" }) {
                 if (tab != 0) IconButton(onClick = { onFocus(!focused) }) { Icon(if (focused) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen, if (focused) "退出控制台专注模式" else "进入控制台专注模式") }
-                IconButton(onClick = { tab = 0; onFocus(false); scope.launch { overview.animateScrollToItem(2) } }) {
+                IconButton(onClick = { tab = 0; onFocus(false); scope.launch {
+                    overview.animateScrollToItem(1 + (if (state.error != null) 1 else 0) + (if (showMaintenance) 1 else 0))
+                } }) {
                     Icon(Icons.Rounded.InstallMobile, "NC 与 OneBot 安装")
                 }
             }
@@ -121,7 +124,7 @@ fun EnvironmentScreen(state: RuntimeState, runtime: RuntimeManager, onInstall: (
                             ActionButton(if (state.installed) { if (state.running) "停止服务" else "启动服务" } else "安装环境",
                                 if (!state.installed) Icons.Rounded.Download else if (state.running) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
                                 if (!state.installed) onInstall else if (state.running) onStop else onStart,
-                                Modifier.weight(1f), enabled = !state.busy)
+                                Modifier.weight(1f), enabled = !state.busy && !state.removalPending)
                             if (state.installing) OutlinedButton(onClick = runtime::cancelInstall, shape = RoundedCornerShape(16.dp)) { Text("取消") }
                             else if (state.running) OutlinedButton(onClick = onRestart, enabled = !state.busy,
                                 shape = RoundedCornerShape(16.dp)) { Text("重启") }
@@ -133,6 +136,9 @@ fun EnvironmentScreen(state: RuntimeState, runtime: RuntimeManager, onInstall: (
                     }
                 }
                 state.error?.let { item { ErrorNotice(it) } }
+                if (showMaintenance) item {
+                    EnvironmentMaintenance(runtime, state, onInstall, onLogs = { tab = 1; onFocus(true) })
+                }
                 item { ProtocolInstallerPanel() }
                 item {
                     Panel {
@@ -188,7 +194,7 @@ fun InstallSheet(state: RuntimeState, onChooseFolder: () -> Unit, onDismiss: () 
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Panel {
-                Text("01  选择数据文件夹", style = MaterialTheme.typography.titleMedium)
+                Text("数据文件夹", style = MaterialTheme.typography.titleMedium)
                 Text(state.workspacePath ?: "暂未设置 · 可使用内部存储，之后再选择共享文件夹",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
                 Text("在所选位置创建 JiuLi/config、data、plugins，质感文件等应用可以直接查看。",
@@ -200,33 +206,23 @@ fun InstallSheet(state: RuntimeState, onChooseFolder: () -> Unit, onDismiss: () 
                 state.workspaceError?.let { ErrorNotice(it) }
             }
             Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                Text("02  系统与镜像", style = MaterialTheme.typography.titleMedium)
+                Text("系统与镜像", style = MaterialTheme.typography.titleMedium)
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     LinuxDistribution.entries.forEach { distro ->
-                        FilterChip(options.distribution == distro, { options = options.copy(distribution = distro, customImage = "") },
+                        FilterChip(options.distribution == distro, {
+                            if (options.distribution != distro) options = options.copy(distribution = distro, customImage = "",
+                                mirror = options.mirror.takeUnless { it == LinuxMirror.CUSTOM } ?: LinuxMirror.OFFICIAL,
+                                customPackages = "", customSecurity = "")
+                        },
                             label = { Text(distro.label) }, enabled = existing == null)
                     }
                 }
                 if (existing != null) Text("已存在 ${existing.label} 环境，将继续安装该系统。", style = MaterialTheme.typography.bodySmall)
-                Text("APT 软件源", style = MaterialTheme.typography.labelLarge)
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    LinuxMirror.entries.forEach { mirror ->
-                        FilterChip(options.mirror == mirror, { options = options.copy(mirror = mirror) }, label = { Text(mirror.label) })
-                    }
-                }
-                if (options.mirror == LinuxMirror.CUSTOM) {
-                    OutlinedTextField(options.customPackages, { options = options.copy(customPackages = it) }, Modifier.fillMaxWidth(),
-                        label = { Text("APT 镜像 HTTPS 地址") }, singleLine = true)
-                    OutlinedTextField(options.customSecurity, { options = options.copy(customSecurity = it) }, Modifier.fillMaxWidth(),
-                        label = { Text("安全更新源（留空使用同一地址）") }, singleLine = true)
-                }
+                if (state.savedProject) Text("安装后将自动恢复保留的框架项目。", style = MaterialTheme.typography.bodySmall)
+                AptMirrorFields(options) { options = it }
                 if (existing == null) OutlinedTextField(options.customImage, { options = options.copy(customImage = it) }, Modifier.fillMaxWidth(),
                     label = { Text("系统镜像文件 HTTPS 地址（可选）") }, singleLine = true,
                     supportingText = { Text("填入与内置系统版本和架构完全一致的归档地址。始终校验 SHA-256。") })
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("下载失败或超时自动换源", Modifier.weight(1f))
-                    Switch(options.fallback, { options = options.copy(fallback = it) })
-                }
                 sourceError?.let { ErrorNotice(it) }
                 Text("需要联网，至少 2 GB 可用空间，建议预留 4 GB。",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -239,7 +235,7 @@ fun InstallSheet(state: RuntimeState, onChooseFolder: () -> Unit, onDismiss: () 
                 try { runtime.saveInstallOptions(options); onInstall() }
                 catch (failure: IllegalArgumentException) { sourceError = failure.message }
             }, Modifier.fillMaxWidth(),
-                enabled = !state.busy && !state.installed)
+                enabled = !state.busy && !state.installed && !state.removalPending)
         }
     }
 }
