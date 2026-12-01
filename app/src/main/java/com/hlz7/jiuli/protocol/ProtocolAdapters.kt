@@ -209,19 +209,21 @@ abstract class BaseProtocolAdapter : ProtocolAdapter {
         if (expectedSelf.isNotBlank() && obj.optString("self_id") != expectedSelf) return null
         if (postType == "notice") {
             val kind = obj.optString("notice_type")
-            val poke = kind == "notify" && obj.optString("sub_type") == "poke"
+            val poke = MessageContent.isPokeNotice(obj)
             val recall = kind in setOf("group_recall", "friend_recall")
             if (!poke && !recall) return null
             val group = obj.optLong("group_id") > 0
-            val actor = obj.optString("user_id")
+            val actor = obj.optString("operator_id").takeIf { poke && it.isNotBlank() } ?: obj.optString("user_id")
             val target = obj.optString("target_id")
-            val peer = if (group) obj.optString("group_id") else if (actor == expectedSelf) target else actor
+            val self = obj.optString("self_id").ifBlank { expectedSelf }
+            val peer = if (group) obj.optString("group_id") else
+                if (actor == self) target.ifBlank { obj.optString("user_id").takeUnless { it == self }.orEmpty() } else actor
             if (peer.isBlank()) return null
             val notice = JSONObject(obj.toString()).put("_app_notice", true)
             if (recall) notice.put("_app_recall", obj.optString("message_id"))
             return MessageEnvelope("notice:${obj.optLong("time")}:${obj.toString().hashCode()}", "${if (group) "group" else "private"}:$peer",
-                actor, actor, if (poke) "$actor 戳了戳 ${if (target == expectedSelf) "我" else target}" else "一条消息已被撤回",
-                false, normalizedTime(obj.optLong("time")), notice.toString())
+                actor, actor, if (poke) MessageContent.pokeLabel(obj, self) else "一条消息已被撤回",
+                poke && actor.isNotBlank() && actor == self, normalizedTime(obj.optLong("time")), notice.toString())
         }
         if (postType !in setOf("message", "message_sent")) return null
         val expectedSelfId = config?.selfId.orEmpty()
@@ -313,7 +315,27 @@ class OneBotV11Adapter : BaseProtocolAdapter() {
         if (session?.isGroup == true && action in setOf("members", "groupInfo", "poke", "groupFile",
                 "muteMember", "muteAll", "setCard", "setAdmin", "kick", "quit", "groupFiles", "folderFiles", "memberInfo"))
             body.put("group_id", session.id.substringAfter(':').toLong())
-        if (action == "poke" && session?.isGroup != true) body.put("user_id", session?.id?.substringAfter(':')?.toLong())
+        if (action == "poke") {
+            val recipient = if (session?.isGroup == true) params.optString("user_id") else session?.id?.substringAfter(':').orEmpty()
+            val userId = recipient.toLongOrNull()?.takeIf { it > 0 }
+                ?: return Result.failure(IllegalArgumentException("请选择要戳一戳的成员"))
+            body.put("user_id", userId)
+            val base = cfg.baseUrl.trimEnd('/')
+            val primary = httpJson("$base/$endpoint", cfg.accessToken, body)
+            val unavailable = primary.getOrNull()?.optInt("retcode") in setOf(404, 1404) ||
+                primary.exceptionOrNull()?.message?.let { it.startsWith("HTTP 404") || it.startsWith("HTTP 405") } == true
+            val result = if (unavailable) {
+                val alternate = if (session?.isGroup == true) "group_poke" else "friend_poke"
+                httpJson("$base/$alternate", cfg.accessToken, body)
+            } else primary
+            return result.mapCatching { response ->
+                check(response.optInt("retcode", -1) == 0 && response.optString("status") !in setOf("failed", "error")) {
+                    response.optString("message").ifBlank { response.optString("wording") }
+                        .ifBlank { "协议端未确认戳一戳成功，请检查扩展接口支持" }
+                }
+                response.optJSONObject("data") ?: JSONObject().put("ok", true)
+            }
+        }
         if (action in setOf("forward", "longMessage") && !body.has("message_id")) body.put("message_id", body.optString("id"))
         return httpJson("${cfg.baseUrl.trimEnd('/')}/$endpoint", cfg.accessToken, body).mapCatching { response ->
             check(response.optString("status", "ok") !in setOf("failed", "error") && response.optInt("retcode") == 0) {
@@ -423,7 +445,7 @@ class IcqqWebAdapter : BaseProtocolAdapter() {
                     if (target.isNotBlank()) remember(MessageEnvelope(msg.optString("message_id", msg.optString("msg_idx")),
                         "${if (group) "group" else "private"}:$target", userId,
                         msg.optString("nickname").ifBlank { msg.optString("sender_name") },
-                        MessageContent.preview(msg),
+                        if (MessageContent.isPokeNotice(msg)) MessageContent.pokeLabel(msg, selfId) else MessageContent.preview(msg),
                         msg.optBoolean("me") || msg.optBoolean("is_bot") || userId == selfId,
                         normalizedTime(msg.optLong("timestamp", msg.optLong("time"))),
                         JSONObject(msg.toString()).apply {
@@ -535,7 +557,8 @@ class IcqqWebAdapter : BaseProtocolAdapter() {
                 (0 until messages.length()).mapNotNull { index ->
                     val msg = messages.optJSONObject(index) ?: return@mapNotNull null
                     MessageEnvelope(msg.optString("message_id", msg.optString("msg_idx")), sessionId,
-                        msg.optString("user_id"), msg.optString("nickname"), MessageContent.preview(msg),
+                        msg.optString("user_id"), msg.optString("nickname"),
+                        if (MessageContent.isPokeNotice(msg)) MessageContent.pokeLabel(msg, selfId) else MessageContent.preview(msg),
                         msg.optBoolean("me") || msg.optBoolean("is_bot"), normalizedTime(msg.optLong("timestamp", msg.optLong("time"))),
                         JSONObject(msg.toString()).apply {
                             val segments = msg.optJSONArray("message") ?: msg.optJSONArray("segments")

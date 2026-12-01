@@ -78,6 +78,7 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
     var menu by remember { mutableStateOf(false) }
     var messageMenu by remember { mutableStateOf<MessageEnvelope?>(null) }
     var stickers by remember { mutableStateOf(false) }
+    var stickerDraft by remember { mutableStateOf<Pair<MessagePart, ProtocolConfig>?>(null) }
     var attachMenu by remember { mutableStateOf(false) }
     var targetPicker by remember { mutableStateOf(false) }
     var members by remember { mutableStateOf(false) }
@@ -400,6 +401,11 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
             catch (failure: Exception) { error = failure.message }
         }
     }, enabled = online && !state.sending) { Text("发送这些消息段") } }, dismissButton = { TextButton(onClick = { rawComposer = false }) { Text("取消") } })
+    stickerDraft?.let { (image, source) ->
+        StickerSaveDialog(null, { stickerDraft = null }, { notice = "已保存到本地表情库" }) {
+            media.saveSticker(image, source, it)
+        }
+    }
     if (stickers) StickerPicker(onDismiss = { stickers = false }, onSelect = {
         if (attachments.size < 9) attachments = attachments + it else error = "每条消息最多附带9张图片"
     })
@@ -441,6 +447,16 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
         addAction("复制消息", Icons.Rounded.ContentCopy) {
             context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("消息", message.text.take(120_000))); messageMenu = null
         }
+        val senderId = message.senderId.toLongOrNull()?.takeIf { it > 0 }
+        if (online && session != null && !message.isOutgoing && senderId != null) addAction("戳一戳", Icons.Rounded.TouchApp) {
+            messageMenu = null
+            val profile = state.historyProfileKey
+            scope.launch {
+                controller.action("poke", session, JSONObject().put("user_id", senderId), profile)
+                    .onSuccess { error = null; notice = "已提交戳一戳" }
+                    .onFailure { error = it.message }
+            }
+        }
         if (online && !state.sending) addAction("加一复读", Icons.Rounded.Repeat) {
             messageMenu = null
             val profile = state.historyProfileKey
@@ -457,14 +473,10 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
             }
         }
         if (online) addAction("多选转发", Icons.Rounded.ForwardToInbox) { selected = listOf(MessageIdentity.messageKey(message)); messageMenu = null }
-        val image = MessageContent.parts(message).firstOrNull { it.type == "image" }
+        val image = MessageContent.parts(message).firstOrNull { it.type in setOf("image", "flash", "bface") }
         if (image != null && config != null && online) addAction("保存表情", Icons.Rounded.AddReaction) {
             messageMenu = null
-            scope.launch {
-                try { media.saveSticker(image, config); notice = "已保存到本地表情库" }
-                catch (cancelled: CancellationException) { throw cancelled }
-                catch (failure: Exception) { error = failure.message }
-            }
+            stickerDraft = image to config
         }
         if (message.isOutgoing && online && message.id.isNotBlank()) addAction("撤回消息", Icons.Rounded.Undo) {
             messageMenu = null

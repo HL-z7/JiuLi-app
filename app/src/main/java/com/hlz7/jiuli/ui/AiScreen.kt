@@ -137,10 +137,19 @@ fun AiScreen(protocols: ProtocolController, onNavigate: (String) -> Unit) {
             AssistChip(onClick = { quickModel = true }, label = { Text("${archive.settings.model.ifBlank { "选模型" }} · ${archive.settings.reasoning.label}") })
         }
         if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        val interrupted = archive.sessions.firstOrNull { it.id == archive.selected }?.interrupted == true
+        if (interrupted && !state.busy && uiError == null && state.error == null) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("任务已中断，工具结果仍在会话中", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                TextButton(agent::retry) { Text("继续任务") }
+            }
+        }
         (uiError ?: state.error)?.let {
             ErrorNotice(it, Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                if (!state.busy && rows.any { row -> row.optString("role") == "user" }) TextButton(agent::retry) { Text("重新处理") }
+                if (!state.busy && rows.any { row -> row.optString("role") == "user" }) TextButton(agent::retry) {
+                    Text(if (interrupted) "继续任务" else "重试")
+                }
                 TextButton({ uiError = null; agent.clearError() }) { Text("关闭提示") }
             }
         }

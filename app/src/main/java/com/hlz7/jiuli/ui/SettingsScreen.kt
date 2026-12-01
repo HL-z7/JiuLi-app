@@ -61,7 +61,8 @@ fun SettingsScreen(state: RuntimeState, protocols: ProtocolUiState, appearance: 
         item { LinkRow(Icons.AutoMirrored.Rounded.HelpOutline, "帮助文档", "安装、协议与使用说明", onDocs) }
     }
     selected?.let { page ->
-        SettingsDetail(page.label, { selected = null }) {
+        if (page == SettingPage.STORAGE) StoragePanel(onDismiss = { selected = null })
+        else SettingsDetail(page.label, { selected = null }) {
             when (page) {
                 SettingPage.APPEARANCE -> {
                     Panel {
@@ -96,7 +97,7 @@ fun SettingsScreen(state: RuntimeState, protocols: ProtocolUiState, appearance: 
                     OutlinedButton({ colorDialog = true }) { Text("自定义日志背景") }
                     Text("代码编辑器提供兼容文本模式，可在设备 WebView 不兼容时继续查看与保存文件。", style = MaterialTheme.typography.bodySmall)
                 }
-                SettingPage.STORAGE -> StoragePanel(initiallyOpen = true)
+                SettingPage.STORAGE -> Unit
                 SettingPage.UPDATES -> { AppUpdateSourcePanel(); AppUpdatePanel() }
                 SettingPage.WORKSPACE -> WorkspaceCard(state, workspace)
                 SettingPage.RUNTIME -> Panel {

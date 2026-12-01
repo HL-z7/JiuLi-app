@@ -5,6 +5,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
@@ -71,9 +72,18 @@ internal fun ConversationMessageRow(message: MessageEnvelope, previous: MessageE
                 }
             }
         }
-        if (raw.optBoolean("_app_notice") || raw.optBoolean("is_notice")) {
-            Text(message.text, Modifier.fillMaxWidth().padding(8.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (raw.optBoolean("_app_notice") || raw.optBoolean("is_notice") || MessageContent.isPokeNotice(raw)) {
+            val poke = MessageContent.isPokeNotice(raw)
+            Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
+                Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, border = surfaceOutline(.45f)) {
+                    Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (poke) Icon(Icons.Rounded.TouchApp, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary)
+                        Text(if (poke) MessageContent.pokeLabel(raw, config?.selfId.orEmpty().ifBlank { raw.optString("self_id") }) else message.text,
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
         } else Box(Modifier.fillMaxWidth()) {
             if (kotlin.math.abs(swipe) > limit * .22f) Surface(
                 modifier = Modifier.align(if (swipe > 0) Alignment.CenterStart else Alignment.CenterEnd).padding(horizontal = 6.dp),

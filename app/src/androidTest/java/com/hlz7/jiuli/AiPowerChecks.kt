@@ -24,11 +24,23 @@ class AiPowerChecks(private val owner: Instrumentation) {
         val steps = AtomicInteger()
         var denied = false
         var answered = false
+        val resumeRequests = AtomicInteger()
+        var preservedResult = false
         AiChecks.FixtureServer { request ->
             val history = request.getJSONArray("messages").objects()
             val prompt = history.last { it.getString("role") == "user" }.getString("content")
             val last = history.last()
-            if (prompt == "question") {
+            if (prompt == "resume-fixture") {
+                when (resumeRequests.incrementAndGet()) {
+                    1 -> tool("read-before-failure", "read_file", JSONObject().put("path", "power.txt"))
+                    2 -> JSONObject() // A malformed model response interrupts the turn after the tool completed.
+                    else -> {
+                        preservedResult = history.count { it.getString("role") == "user" && it.getString("content") == prompt } == 1 &&
+                            last.optString("tool_call_id") == "read-before-failure" && last.getString("content").contains("workspace-edit")
+                        answer("从检查点恢复")
+                    }
+                }
+            } else if (prompt == "question") {
                 if (last.getString("role") == "user") tool("question-1", "ask_user", JSONObject().put("question", "如何继续？").put("options", JSONArray().put("只诊断").put("修复")))
                 else { answered = last.getString("content") == "只诊断"; answer("已收到回答") }
             } else if (prompt == "unlimited") {
@@ -69,6 +81,13 @@ class AiPowerChecks(private val owner: Instrumentation) {
                 question.response.complete("只诊断")
                 withTimeout(10_000) { agent.state.first { !it.busy } }
                 check(answered) { "用户回答未回传到工具链" }
+                agent.send("resume-fixture")
+                withTimeout(15_000) { agent.state.first { !it.busy } }
+                check(agent.state.value.error != null && agent.state.value.archive.sessions.first().interrupted)
+                agent.retry()
+                withTimeout(15_000) { agent.state.first { !it.busy } }
+                check(preservedResult && resumeRequests.get() == 3 && agent.state.value.error == null &&
+                    !agent.state.value.archive.sessions.first().interrupted) { "重试没有沿用已完成工具的结果" }
                 agent.saveProvider("saved", settings.copy(permission = AiPermission.FULL))
                 val provider = agent.state.value.archive.providers.single()
                 agent.configure(settings.copy(permission = AiPermission.READ_ONLY))

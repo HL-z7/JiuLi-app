@@ -31,7 +31,7 @@ import java.util.concurrent.TimeUnit
     val workspaceName: String? = null, val workspaceStatus: String = "未选择共享文件夹",
     val workspacePath: String? = null, val workspaceError: String? = null,
     val workspaceLastSyncAt: Long = 0, val installing: Boolean = false,
-    val installStep: Int = 0, val startedAtElapsedMs: Long = 0,
+    val installStep: Int = 0, val startedAtElapsedMs: Long = 0, val distribution: LinuxDistribution? = null,
 )
 
 class RuntimeManager private constructor(context: Context) {
@@ -49,15 +49,17 @@ class RuntimeManager private constructor(context: Context) {
         workspaceName = workspace.displayName(),
         workspacePath = workspace.location(),
         workspaceLastSyncAt = preferences.getLong("workspaceLastSyncAt", 0),
-        workspaceStatus = if (workspace.displayName() == null) "未选择共享文件夹" else "已授权，停止后同步文件"))
+        workspaceStatus = if (workspace.displayName() == null) "未选择共享文件夹" else "已授权，停止后同步文件",
+        distribution = existingDistribution()))
     val state: StateFlow<RuntimeState> = mutable
     private val operations = Mutex()
-    private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
-        .connectTimeout(30, TimeUnit.SECONDS).readTimeout(90, TimeUnit.SECONDS).build()
+    private val http = OkHttpClient.Builder().followRedirects(true).followSslRedirects(false)
+        .connectTimeout(15, TimeUnit.SECONDS).readTimeout(25, TimeUnit.SECONDS)
+        .callTimeout(15, TimeUnit.MINUTES).build()
     @Volatile private var task: Process? = null
     @Volatile private var bot: Process? = null
     @Volatile private var installJob: Job? = null
-    private var downloadCall: okhttp3.Call? = null
+    @Volatile private var downloadCall: okhttp3.Call? = null
     private val abi get() = Build.SUPPORTED_ABIS.firstOrNull { it in setOf("arm64-v8a", "x86_64") }
         ?: error("当前仅支持 ARM64 和 x86_64 设备")
 
@@ -176,6 +178,7 @@ class RuntimeManager private constructor(context: Context) {
     }
 
     internal fun frameworkDirectory(): File = File(guest, "root/jiuli")
+    internal fun guestFile(relative: String): File = File(guest, relative)
     internal fun protocolDirectory(): File = WorkspaceMirror.safePrivateDirectory(app.filesDir, File(root, "protocols"))
     internal fun hasLinuxQq(): Boolean = File(guest, "opt/QQ/qq").isFile
 
@@ -248,6 +251,24 @@ class RuntimeManager private constructor(context: Context) {
         mutable.update { it.copy(phase = phase, progress = progress, installStep = step ?: it.installStep) }; log(phase)
     }
 
+    fun installOptions(): LinuxInstallOptions = LinuxInstallOptions(
+        existingDistribution() ?: enumValues<LinuxDistribution>().firstOrNull { it.name == preferences.getString("distribution", "") }
+            ?: LinuxDistribution.UBUNTU,
+        enumValues<LinuxMirror>().firstOrNull { it.name == preferences.getString("mirror", "") } ?: LinuxMirror.OFFICIAL,
+        preferences.getString("mirrorPackages", "").orEmpty(), preferences.getString("mirrorSecurity", "").orEmpty(),
+        preferences.getString("mirrorImage", "").orEmpty(), preferences.getBoolean("mirrorFallback", true),
+    )
+
+    fun existingDistribution(): LinuxDistribution? = if (!guest.isDirectory) null else
+        if (File(guest, ".jiuli-debian").isFile) LinuxDistribution.DEBIAN else LinuxDistribution.UBUNTU
+
+    fun saveInstallOptions(options: LinuxInstallOptions) {
+        options.validate()
+        preferences.edit().putString("distribution", options.distribution.name).putString("mirror", options.mirror.name)
+            .putString("mirrorPackages", options.customPackages).putString("mirrorSecurity", options.customSecurity)
+            .putString("mirrorImage", options.customImage).putBoolean("mirrorFallback", options.fallback).apply()
+    }
+
     suspend fun install() = withContext(Dispatchers.IO) {
         if (!operations.tryLock()) return@withContext
         installJob = currentCoroutineContext().job
@@ -259,16 +280,36 @@ class RuntimeManager private constructor(context: Context) {
             check(root.usableSpace >= 2L * 1024 * 1024 * 1024) { "安装至少需要 2 GB 可用空间，建议预留 4 GB" }
             val sources = JSONObject(app.assets.open("runtime/sources.lock.json").bufferedReader().use { it.readText() })
                 .getJSONObject("architectures").getJSONObject(abi)
+            val options = installOptions().also { it.validate() }
+            val distro = options.distribution
+            mutable.update { it.copy(distribution = distro) }
             if (!guest.isDirectory) {
-                stage("2/6 下载 Ubuntu 系统镜像", .05f)
-                val archive = download(sources.getJSONObject("ubuntu"), "ubuntu.tar.gz", .05f, .25f)
+                stage("2/6 下载 ${distro.label} 系统镜像", .05f)
+                val asset = sources.getJSONObject(distro.name.lowercase())
+                val officialUrl = asset.getString("url")
+                val imageMirror = options.mirror.takeIf { distro == LinuxDistribution.UBUNTU && it == LinuxMirror.USTC }
+                val firstImage = options.customImage.takeIf(String::isNotBlank)?.let { checkedMirrorUrl(it) }
+                    ?: imageMirror?.let { ubuntuImageMirror(officialUrl, it) } ?: officialUrl
+                val imageUrls = buildList {
+                    add(firstImage)
+                    if (options.fallback) {
+                        add(officialUrl)
+                        if (distro == LinuxDistribution.UBUNTU) add(ubuntuImageMirror(officialUrl, LinuxMirror.USTC))
+                        else add(AppUpdates.DEFAULT_PROXY + officialUrl)
+                    }
+                }
+                val archive = download(asset, distro.archive, .05f, .25f, imageUrls.distinct())
                 stage("3/6 解包系统镜像", .30f)
                 val staging = File(root, "ubuntu.staging")
                 removeStaging(staging)
-                SafeTar.extractGzip(archive, staging) { count ->
+                val progress: (Int) -> Unit = { count ->
                     currentCoroutineContextCheck()
                     if (count % 500 == 0) log("已解包 $count 个条目")
                 }
+                if (distro == LinuxDistribution.DEBIAN) {
+                    SafeTar.extractDebian(archive, staging, abi, progress)
+                    File(staging, ".jiuli-debian").writeText("trixie\n")
+                } else SafeTar.extractGzip(archive, staging, progress)
                 check(staging.renameTo(guest)) { "无法完成系统目录原子切换" }
             }
             File(guest, "root").mkdirs()
@@ -276,7 +317,7 @@ class RuntimeManager private constructor(context: Context) {
             prepareGuestNetwork()
             File(guest, "usr/sbin/policy-rc.d").apply { writeText("#!/bin/sh\nexit 101\n"); setExecutable(true, false) }
             stage("4/6 安装 Linux 依赖", .40f)
-            runGuest("export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y --no-install-recommends ca-certificates git libatomic1 libstdc++6 python3 make g++ redis-server", 1800)
+            installLinuxDependencies(options)
             stage("5/6 下载并部署 Node.js", .60f)
             download(sources.getJSONObject("node"), "node.tar.gz", .60f, .15f)
             runGuest("tar -xzf /host-downloads/node.tar.gz --strip-components=1 -C /usr/local && node --version && npm install -g pnpm@10.11.0", 900)
@@ -433,31 +474,61 @@ class RuntimeManager private constructor(context: Context) {
         } finally { task = null; mutable.update { it.copy(busy = false) }; operations.unlock() }
     }
 
-    private suspend fun download(asset: JSONObject, name: String, start: Float, span: Float): File {
+    private fun ubuntuImageMirror(official: String, mirror: LinuxMirror) =
+        official.replace("cdimage.ubuntu.com/ubuntu-base", "${mirror.host}/ubuntu-cdimage/ubuntu-base")
+
+    private suspend fun download(asset: JSONObject, name: String, start: Float, span: Float,
+                                 urls: List<String> = listOf(asset.getString("url"))): File {
         val expected = asset.getString("sha256")
         val destination = File(cache, name)
         if (destination.isFile && sha256(destination) == expected) { log("复用已校验缓存：$name"); return destination }
-        val url = asset.getString("url"); require(url.startsWith("https://"))
         val partial = File(cache, "$name.part")
-        val call = http.newCall(Request.Builder().url(url).build()); downloadCall = call
-        call.execute().use { response ->
-            check(response.isSuccessful) { "下载失败：HTTP ${response.code}" }
-            val body = response.body ?: error("下载内容为空")
-            val length = body.contentLength(); var done = 0L
-            body.byteStream().use { input -> partial.outputStream().use { output ->
-                val buffer = ByteArray(65536)
-                while (true) {
-                    currentCoroutineContext().ensureActive()
-                    val size = input.read(buffer); if (size < 0) break
-                    done += size; check(done <= 512L * 1024 * 1024) { "下载文件超出限制" }
-                    output.write(buffer, 0, size)
-                    if (length > 0) mutable.update { it.copy(progress = start + span * (done.toFloat() / length).coerceIn(0f, 1f)) }
+        var lastFailure: Exception? = null
+        for ((index, url) in urls.withIndex()) {
+            currentCoroutineContext().ensureActive()
+            val request = Request.Builder().url(checkedMirrorUrl(url)).build()
+            log("下载 $name · ${index + 1}/${urls.size} · ${request.url.host}")
+            mutable.update { it.copy(progress = start) }
+            val call = http.newCall(request); downloadCall = call
+            try {
+                call.execute().use { response ->
+                    check(response.isSuccessful) { "下载失败：HTTP ${response.code}" }
+                    val body = response.body ?: error("下载内容为空")
+                    val length = body.contentLength()
+                    var done = 0L
+                    body.byteStream().use { input ->
+                        partial.outputStream().use { output ->
+                            val buffer = ByteArray(65536)
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val size = input.read(buffer)
+                                if (size < 0) break
+                                done += size
+                                check(done <= 512L * 1024 * 1024) { "下载文件超出限制" }
+                                output.write(buffer, 0, size)
+                                if (length > 0) mutable.update {
+                                    it.copy(progress = start + span * (done.toFloat() / length).coerceIn(0f, 1f))
+                                }
+                            }
+                        }
+                    }
                 }
-            } }
+                currentCoroutineContext().ensureActive()
+                check(sha256(partial) == expected) { "SHA-256 校验失败" }
+                Files.move(partial.toPath(), destination.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                log("SHA-256 校验通过：$name")
+                return destination
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                currentCoroutineContext().ensureActive()
+                lastFailure = failure
+                log("下载源失败：${request.url.host} · ${if (failure is java.io.IOException) failure.javaClass.simpleName else failure.message}")
+            } finally {
+                downloadCall = null
+                partial.delete()
+            }
         }
-        check(sha256(partial) == expected) { "SHA-256 校验失败，未解包或执行下载文件" }
-        Files.move(partial.toPath(), destination.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-        downloadCall = null; log("SHA-256 校验通过：$name"); return destination
+        error("$name 的下载源均失败（${lastFailure?.javaClass?.simpleName ?: "没有可用源"}），请查看安装日志")
     }
 
     private fun verifyNative() {
@@ -489,20 +560,40 @@ class RuntimeManager private constructor(context: Context) {
                 writer.append("-----END CERTIFICATE-----\n")
             }
         }
-        val ubuntuSource = File(guest, "etc/apt/sources.list.d/ubuntu.sources")
-        val originalSource = File(guest, "etc/apt/sources.list.d/ubuntu.sources.jiuli-original")
-        if (ubuntuSource.isFile && !originalSource.exists()) {
-            check(ubuntuSource.renameTo(originalSource)) { "无法保留 Ubuntu 默认软件源" }
-        }
-        val archive = if (abi == "arm64-v8a") "https://ports.ubuntu.com/ubuntu-ports" else "https://archive.ubuntu.com/ubuntu"
-        val security = if (abi == "arm64-v8a") archive else "https://security.ubuntu.com/ubuntu"
-        File(guest, "etc/apt/sources.list").writeText(
-            "deb $archive noble main universe\n" +
-                "deb $archive noble-updates main universe\n" +
-                "deb $security noble-security main universe\n")
         File(guest, "etc/apt/apt.conf.d/99jiuli").writeText(
-            "APT::Update::Error-Mode \"any\";\nAcquire::Retries \"2\";\n" +
-                "Acquire::https::Timeout \"30\";\nAcquire::Languages \"none\";\n")
+            "APT::Update::Error-Mode \"any\";\nAcquire::Retries \"1\";\n" +
+                "Acquire::https::Timeout \"20\";\nAcquire::http::Timeout \"20\";\nAcquire::Languages \"none\";\n")
+    }
+
+    private suspend fun installLinuxDependencies(options: LinuxInstallOptions) {
+        val sources = File(guest, "etc/apt/jiuli-install.list")
+        val apt = "apt-get -o Dir::Etc::sourcelist=/etc/apt/jiuli-install.list -o Dir::Etc::sourceparts=-"
+        val packages = "ca-certificates git libatomic1 libstdc++6 python3 make g++ redis-server"
+        val mirrors = options.mirrors()
+        for ((index, mirror) in mirrors.withIndex()) {
+            sources.writeText(options.packageSources(mirror, abi))
+            log("APT 软件源 · ${index + 1}/${mirrors.size} · ${mirror.label}")
+            try {
+                runGuest("$apt update && $apt install -y -d --no-install-recommends $packages", 600)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                log("APT 索引或软件包下载失败：${mirror.label} · ${failure.message}")
+                if (index == mirrors.lastIndex) throw failure
+                continue
+            }
+            runGuest("export DEBIAN_FRONTEND=noninteractive; $apt install -y --no-download --no-install-recommends $packages", 900)
+            val sourceDir = File(guest, "etc/apt/sources.list.d")
+            for (name in listOf("ubuntu.sources", "debian.sources")) {
+                val vendor = File(sourceDir, name)
+                val backup = File(sourceDir, "$name.jiuli-original")
+                if (vendor.isFile && !backup.exists()) check(vendor.renameTo(backup)) { "无法备份默认 APT 源" }
+            }
+            val list = File(guest, "etc/apt/sources.list")
+            val backup = File(guest, "etc/apt/sources.list.jiuli-original")
+            if (list.isFile && !backup.exists()) list.copyTo(backup)
+            list.writeText(sources.readText())
+            return
+        }
     }
 
     private fun guestProcess(script: String): ProcessBuilder {
@@ -529,18 +620,19 @@ class RuntimeManager private constructor(context: Context) {
     private suspend fun runGuest(script: String, timeoutSeconds: Int) = coroutineScope {
         currentCoroutineContext().ensureActive()
         val process = guestProcess(script).start(); task = process
+        process.outputStream.close()
         val owner = currentCoroutineContext().job
         // A cancellation child destroys the process even while its stdout reader is blocked.
         val cancellation = launch {
             try { awaitCancellation() } finally { if (process.isAlive) process.destroy() }
         }
-        var timedOut = false
+        val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
         val timer = Timer(true)
-        timer.schedule(object : TimerTask() { override fun run() { timedOut = true; process.destroy() } }, timeoutSeconds * 1000L)
+        timer.schedule(object : TimerTask() { override fun run() { timedOut.set(true); terminate(process) } }, timeoutSeconds * 1000L)
         try {
             process.inputStream.bufferedReader().useLines { lines -> lines.forEach { owner.ensureActive(); log(it) } }
             val exit = process.waitFor()
-            check(!timedOut) { "执行超时，可重试当前安装步骤" }
+            check(!timedOut.get()) { "执行超时，可重试当前安装步骤" }
             currentCoroutineContextCheck()
             owner.ensureActive()
             check(exit == 0) { "命令退出码 $exit，请查看终端日志" }

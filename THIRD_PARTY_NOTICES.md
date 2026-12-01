@@ -13,6 +13,7 @@ Apache-2.0 不会重新许可本文件列出的第三方代码、二进制、运
 - **libandroid-shmem 0.7**，Termux 二进制包，Termux 元数据标注 BSD 3-Clause；完整许可文本见 `native/LICENSE-android-shmem`。对应源码标签 <https://github.com/termux/libandroid-shmem/tree/v0.7>，源码归档 `https://github.com/termux/libandroid-shmem/archive/refs/tags/v0.7.tar.gz`，SHA-256 `1e5ff8459bc0a8c229dd8a94b27d119987e09ef3414331c2b5ebfff20b98e867`。Termux 构建脚本：<https://github.com/termux/termux-packages/blob/master/packages/libandroid-shmem/build.sh>。Termux 二进制包 URL 与 SHA-256 见锁文件；重建 Termux 二进制须使用匹配的 Termux 包构建系统、脚本与相关补丁，锁文件未记录生成现有包的 Termux 仓库提交号/补丁快照。
 - **process_runner.c** 改编自 AstrBot Android 的 MIT 许可实现，版权声明及完整许可证见 `native/LICENSE-AstrBot`。
 - **Apache Commons Compress 1.27.1**，Apache-2.0，许可证正文见 `native/LICENSE-Apache-2.0`；上游 <https://github.com/apache/commons-compress/blob/rel/commons-compress-1.27.1/LICENSE.txt>。
+- **XZ for Java 1.12**，0BSD，用于解包 Debian 系统镜像；上游 <https://tukaani.org/xz/java.html>。
 - **Haze 1.7.3**（`dev.chrisbanes.haze:haze`），Christopher Banes 与 Haze 项目贡献者，Apache-2.0；用于玻璃主题的背景采样与模糊。许可证正文见 `native/LICENSE-Apache-2.0`，对应上游版本 <https://github.com/chrisbanes/haze/tree/1.7.3>。
 - **terminal_runner.c** 改编自 AstrBot Android 的 MIT 许可 PTY 实现，保留源码版权头，完整许可见 `native/LICENSE-AstrBot`。
 - **Coil 3.6.3**，Apache-2.0，用于本机图片及 GIF 解码；网络媒体先由应用按来源权限下载到受限缓存。

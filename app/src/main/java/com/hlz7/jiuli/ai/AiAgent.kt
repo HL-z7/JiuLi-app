@@ -93,34 +93,42 @@ class AiAgent internal constructor(context: Context, protocols: ProtocolControll
         val session = mutable.value.archive.sessions.firstOrNull { it.id == mutable.value.archive.selected } ?: return
         val messages = JSONArray(session.messages)
         val lastUser = (messages.length() - 1 downTo 0).firstOrNull { messages.getJSONObject(it).optString("role") == "user" } ?: return
-        val prompt = messages.getJSONObject(lastUser).getString("content")
-        val retained = JSONArray().apply { for (i in 0 until lastUser) put(messages.getJSONObject(i)) }
-        mutable.update { state -> state.copy(archive = state.archive.copy(sessions = state.archive.sessions.map {
-            if (it.id == session.id) it.copy(messages = retained.toString()) else it
-        })) }
-        send(prompt)
+        val turn = (lastUser + 1 until messages.length()).map(messages::getJSONObject)
+        if (session.interrupted || turn.none { it.optString("role") == "assistant" && !it.text("content").isBlank() }) {
+            process(null, resume = true)
+        } else if (turn.any { it.optString("role") == "tool" }) {
+            send("请根据上一轮已经完成的操作和工具结果继续处理，先核对状态，避免重复执行。")
+        } else {
+            val retained = JSONArray().apply { for (i in 0..lastUser) put(messages.getJSONObject(i)) }
+            process(null, resume = false, retained = retained)
+        }
     }
-    fun send(prompt: String) {
-        if (!ready || mutable.value.busy || prompt.isBlank()) return
+    fun send(prompt: String) = process(prompt, resume = false)
+
+    private fun process(prompt: String?, resume: Boolean, retained: JSONArray? = null) {
+        if (!ready || mutable.value.busy || prompt?.isBlank() == true) return
         val archive = mutable.value.archive
         val session = archive.sessions.firstOrNull { it.id == archive.selected } ?: run {
             mutable.update { it.copy(error = "请先选择工作区并新建会话") }; return
         }
-        try { archive.settings.validate(); require(prompt.length <= 16_000) { "单条输入最多16000字符" } }
+        try { archive.settings.validate(); require((prompt?.length ?: 0) <= 16_000) { "单条输入最多16000字符" } }
         catch (failure: Exception) { mutable.update { it.copy(error = failure.message) }; return }
         val workspace = archive.workspaces.first { it.id == session.workspace }
         val permission = workspace.permission ?: archive.settings.permission
         mutable.update { it.copy(busy = true, live = "", thinking = "", round = 0, status = "正在连接模型", error = null) }
         job = scope.launch {
-            val messages = JSONArray(session.messages).apply { put(JSONObject().put("role", "user").put("content", LogRedactor.clean(prompt))) }
-            val title = if (session.title == "新会话") prompt.lineSequence().first().take(30) else session.title
+            val messages = (retained ?: JSONArray(session.messages)).apply {
+                if (prompt != null) put(JSONObject().put("role", "user").put("content", LogRedactor.clean(prompt)))
+            }
+            val title = if (session.title == "新会话" && prompt != null) prompt.lineSequence().first().take(30) else session.title
             var pending = emptyList<JSONObject>()
-            suspend fun checkpoint() {
+            suspend fun checkpoint(interrupted: Boolean = true) {
                 val durable = JSONArray(messages.toString())
                 pending.forEach { durable.put(JSONObject().put("role", "tool").put("tool_call_id", it.getString("id"))
                     .put("content", "操作尚未确认完成。若应用中断，请先检查文件或状态，不要假定成功或自动重复执行。")) }
                 mutable.update { state -> state.copy(archive = state.archive.copy(sessions = state.archive.sessions.map {
-                    if (it.id == session.id) it.copy(title = title, messages = durable.toString(), updated = System.currentTimeMillis()) else it
+                    if (it.id == session.id) it.copy(title = title, messages = durable.toString(),
+                        updated = System.currentTimeMillis(), interrupted = interrupted) else it
                 }), inProgress = messages.toString()) }
                 persist()
             }
@@ -134,6 +142,7 @@ class AiAgent internal constructor(context: Context, protocols: ProtocolControll
                     |当前权限：${permission.label}。${permission.description}。权限由工具层执行，不能绕过或擅自提高。
                     |修改前读取内容与revision，保留原配置并利用备份。完整控制时直接完成用户任务，其他模式遵循工具确认。拒绝后不要换工具绕过。
                     |优先最小修改，不擅自清理数据、强制重置Git或重装环境。执行后重新读取状态/文件验证。
+                    |恢复任务：$resume。恢复时沿用已有工具结果。对结果未知的操作先检查状态，不要直接重放。
                     |知识树目录：
                     |${AiKnowledge.tree()}
                     |用户全局偏好：${archive.settings.instructions}
@@ -181,7 +190,7 @@ class AiAgent internal constructor(context: Context, protocols: ProtocolControll
                     messages.put(response); mutable.update { it.copy(live = "") }
                     pending = (0 until calls.length()).map { calls.getJSONObject(it) }
                     checkpoint()
-                    if (pending.isEmpty()) { ended = true; checkpoint(); break }
+                    if (pending.isEmpty()) { ended = true; break }
                     for (call in pending.toList()) {
                         currentCoroutineContext().ensureActive()
                         val function = call.getJSONObject("function")
@@ -252,10 +261,10 @@ class AiAgent internal constructor(context: Context, protocols: ProtocolControll
                     }
                 }
                 if (!ended) messages.put(JSONObject().put("role", "assistant").put("content", "已达到本次工具轮数上限。可以先查看工具结果，再继续提问。"))
-                checkpoint()
+                checkpoint(interrupted = false)
             } catch (cancelled: CancellationException) {
                 withContext(NonCancellable) {
-                    pending.forEach { messages.put(JSONObject().put("role", "tool").put("tool_call_id", it.getString("id")).put("content", "用户已停止，工具未继续执行")) }
+                    pending.forEach { messages.put(JSONObject().put("role", "tool").put("tool_call_id", it.getString("id")).put("content", "用户已停止，操作结果未确认。继续时先检查实际状态。")) }
                     pending = emptyList()
                     messages.put(JSONObject().put("role", "assistant").put("content", "本次处理已停止。已完成的操作保留，可查看工具记录。"))
                     checkpoint()
@@ -263,7 +272,7 @@ class AiAgent internal constructor(context: Context, protocols: ProtocolControll
             } catch (failure: Exception) {
                 mutable.update { it.copy(error = LogRedactor.clean(failure.message ?: "AI 请求失败")) }
                 withContext(NonCancellable) {
-                    pending.forEach { messages.put(JSONObject().put("role", "tool").put("tool_call_id", it.getString("id")).put("content", "处理异常，未继续执行")) }
+                    pending.forEach { messages.put(JSONObject().put("role", "tool").put("tool_call_id", it.getString("id")).put("content", "处理异常，操作结果未确认。继续时先检查实际状态。")) }
                     pending = emptyList()
                     runCatching { checkpoint() }
                 }

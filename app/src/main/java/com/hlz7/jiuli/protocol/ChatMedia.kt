@@ -162,7 +162,7 @@ class ChatMedia private constructor(context: Context) {
     }
 
     suspend fun saveSticker(part: MessagePart, config: ProtocolConfig, title: String = "收藏表情"): Sticker = withContext(Dispatchers.IO) {
-        val source = load(part, config)
+        val source = loadChatImage(part, config, cacheOnly = false)
         saveFileAsSticker(source, title)
     }
     suspend fun saveFileAsSticker(source: File, title: String = "收藏表情"): Sticker = withContext(Dispatchers.IO) {

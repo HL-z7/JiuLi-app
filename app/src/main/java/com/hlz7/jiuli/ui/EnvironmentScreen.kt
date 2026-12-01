@@ -41,11 +41,13 @@ import androidx.compose.ui.window.DialogProperties
 import com.hlz7.jiuli.runtime.RuntimeManager
 import com.hlz7.jiuli.runtime.RuntimeState
 import com.hlz7.jiuli.runtime.LogLevel
+import com.hlz7.jiuli.runtime.LinuxDistribution
+import com.hlz7.jiuli.runtime.LinuxMirror
 import kotlinx.coroutines.launch
 
 private val InstallSteps = listOf(
     "运行工具" to "校验 PRoot 与原生资产",
-    "系统镜像" to "下载 Ubuntu Base",
+    "系统镜像" to "下载并校验所选 Linux 系统",
     "展开系统" to "安全解包 Linux 文件系统",
     "基础依赖" to "准备 Git、Python 与 Redis",
     "Node.js" to "安装 Node.js 和 pnpm",
@@ -94,7 +96,8 @@ fun EnvironmentScreen(state: RuntimeState, runtime: RuntimeManager, onInstall: (
                             IconTile(Icons.Rounded.DeveloperBoard)
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text("JiuLi 本机环境", style = MaterialTheme.typography.titleMedium)
-                                Text("Ubuntu · Node.js · pnpm", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("${state.distribution?.label ?: "Ubuntu / Debian"} · Node.js · pnpm",
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             StatusPill(if (state.running) "运行中" else if (state.installed) "已就绪" else "未安装", active = state.installed)
                         }
@@ -169,6 +172,11 @@ fun EnvironmentScreen(state: RuntimeState, runtime: RuntimeManager, onInstall: (
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun InstallSheet(state: RuntimeState, onChooseFolder: () -> Unit, onDismiss: () -> Unit, onInstall: () -> Unit) {
+    val context = LocalContext.current
+    val runtime = remember(context) { RuntimeManager.get(context) }
+    val existing = remember { runtime.existingDistribution() }
+    var options by remember { mutableStateOf(runtime.installOptions()) }
+    var sourceError by remember { mutableStateOf<String?>(null) }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxWidth().heightIn(max = 680.dp).verticalScroll(rememberScrollState())
@@ -192,9 +200,34 @@ fun InstallSheet(state: RuntimeState, onChooseFolder: () -> Unit, onDismiss: () 
                 state.workspaceError?.let { ErrorNotice(it) }
             }
             Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                Text("02  下载并安装", style = MaterialTheme.typography.titleMedium)
-                Text("Ubuntu Base → Linux 依赖 → Node.js / pnpm → JiuLi",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("02  系统与镜像", style = MaterialTheme.typography.titleMedium)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LinuxDistribution.entries.forEach { distro ->
+                        FilterChip(options.distribution == distro, { options = options.copy(distribution = distro, customImage = "") },
+                            label = { Text(distro.label) }, enabled = existing == null)
+                    }
+                }
+                if (existing != null) Text("已存在 ${existing.label} 环境，将继续安装该系统。", style = MaterialTheme.typography.bodySmall)
+                Text("APT 软件源", style = MaterialTheme.typography.labelLarge)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LinuxMirror.entries.forEach { mirror ->
+                        FilterChip(options.mirror == mirror, { options = options.copy(mirror = mirror) }, label = { Text(mirror.label) })
+                    }
+                }
+                if (options.mirror == LinuxMirror.CUSTOM) {
+                    OutlinedTextField(options.customPackages, { options = options.copy(customPackages = it) }, Modifier.fillMaxWidth(),
+                        label = { Text("APT 镜像 HTTPS 地址") }, singleLine = true)
+                    OutlinedTextField(options.customSecurity, { options = options.copy(customSecurity = it) }, Modifier.fillMaxWidth(),
+                        label = { Text("安全更新源（留空使用同一地址）") }, singleLine = true)
+                }
+                if (existing == null) OutlinedTextField(options.customImage, { options = options.copy(customImage = it) }, Modifier.fillMaxWidth(),
+                    label = { Text("系统镜像文件 HTTPS 地址（可选）") }, singleLine = true,
+                    supportingText = { Text("填入与内置系统版本和架构完全一致的归档地址。始终校验 SHA-256。") })
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("下载失败或超时自动换源", Modifier.weight(1f))
+                    Switch(options.fallback, { options = options.copy(fallback = it) })
+                }
+                sourceError?.let { ErrorNotice(it) }
                 Text("需要联网，至少 2 GB 可用空间，建议预留 4 GB。",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -202,7 +235,10 @@ fun InstallSheet(state: RuntimeState, onChooseFolder: () -> Unit, onDismiss: () 
                 Text("Linux 系统仍在内部存储运行；共享文件在启动前导入、停止后导出。用外部文件管理器修改前，请先停止机器人。",
                     Modifier.padding(15.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            ActionButton("开始安装", Icons.Rounded.Download, onInstall, Modifier.fillMaxWidth(),
+            ActionButton("开始安装", Icons.Rounded.Download, {
+                try { runtime.saveInstallOptions(options); onInstall() }
+                catch (failure: IllegalArgumentException) { sourceError = failure.message }
+            }, Modifier.fillMaxWidth(),
                 enabled = !state.busy && !state.installed)
         }
     }

@@ -95,7 +95,9 @@ App 不会内置 QQ 账号、访问令牌或模型密钥。JiuLi 环境、OneBot
 
 - 进入 App 后单独触发运行环境安装，安装前可选择共享文件夹。
 - 以步骤卡片显示下载、校验、解包、组装和初始化进度，并提供可筛选、暂停跟随、复制、分享和全屏查看的安装日志。
-- Ubuntu、Termux PRoot、Node.js 和框架资产均使用固定来源与 SHA-256 校验；安装失败不会静默跳过校验。
+- 首次安装可选 Ubuntu 24.04 或 Debian 13。已有或尚未装完的环境会沿用原系统，可以修改镜像后继续安装。
+- APT 可选官方、清华、中科大、上海交大或自定义 HTTPS 源。启用自动换源时，软件包索引或下载失败会尝试下一个源。软件包仍由发行版签名校验。
+- 系统镜像支持自定义下载地址，必须与所选系统、版本及架构的固定 SHA-256 一致。Termux PRoot 和 Node.js 也使用固定校验值。
 - 安装后可启动、停止和重启框架，调整 Node.js 堆上限，查看状态与诊断信息。
 - 框架运行进程由 Android 前台服务托管，退出界面后可继续运行。
 - 支持本机运行和已保存的 icqq-web 远程管理连接；两种目标状态分开保存。
@@ -106,6 +108,7 @@ App 不会内置 QQ 账号、访问令牌或模型密钥。JiuLi 环境、OneBot
 - 日志支持 INFO、DEBUG、TRACE、WARN、ERROR 等级别着色、筛选、暂停跟随、换行切换、字号缩放、全屏、选择和复制。
 - 日志输入框用于向运行中的框架 stdin 发送交互内容。
 - 独立 PTY 终端支持真实交互、方向键、Tab、Ctrl+C、Ctrl+D、历史输入回填、滚动和自由复制。
+- 若 APT 等待确认，可通过终端输入框回复。要安装 Chromium，可在 Debian 环境中使用其 APT 软件包。Ubuntu 24.04 的 Chromium 过渡包依赖 Snap，PRoot 无法提供 Snap 所要求的系统服务。
 - 终端保留加密历史快照，可重新打开、查看和删除；大量输出使用增量追加，避免整屏重建和视口跳回底部。
 - 日志和终端都支持放大、缩小、恢复字号及专注模式。
 
@@ -118,7 +121,7 @@ App 不会内置 QQ 账号、访问令牌或模型密钥。JiuLi 环境、OneBot
 - JSON、JavaScript、TypeScript、YAML、HTML、CSS、Markdown、SQL 等格式支持代码格式化。
 - 文本预览和编辑设置独立大小上限；二进制、非法 UTF-8 和超大文件会提示改用外部应用。
 - 编辑保存前检查文件版本冲突并保留最近备份。
-- 存储页按类别统计下载、媒体、日志、背景、编辑器备份、数据库备份、插件回收站和表情库，可逐类确认清理。
+- 存储页分开统计更新包、媒体、导出缓存、APT 软件包与索引、Linux 临时文件、日志、背景、备份及回收站。运行中的框架或终端占用文件时，页面会显示清理限制。
 
 ### 插件、数据库与版本管理
 
@@ -190,6 +193,8 @@ JiuLi/
 
 AI 助手独立于 JiuLi 框架运行。即使框架无法启动，也可以使用历史会话、功能知识树和已配置的独立工作区进行排障。
 
+任务失败后可从「继续任务」恢复。已完成的工具结果会随会话保存，未确认结果的操作会标记为待核对。
+
 ### 接口格式
 
 - OpenAI Chat Completions
@@ -257,7 +262,7 @@ AI 助手独立于 JiuLi 框架运行。即使框架无法启动，也可以使�
 app/build/outputs/apk/debug/app-debug.apk
 ```
 
-首次安装运行环境会下载数百 MB 的 Ubuntu、Termux 和 Node.js 资产，并从 GitHub 获取 JiuLi `release` 分支。所有下载都必须由用户操作触发。
+首次安装运行环境会下载所选的 Linux 系统镜像、APT 软件包和 Node.js 资产，并从 GitHub 获取 JiuLi `release` 分支。所有下载都必须由用户操作触发。
 
 ## 安全边界
 
@@ -390,6 +395,7 @@ Issue 应包含 App 版本、Android 版本、设备架构、协议类型和脱�
 
 - [Termux Packages](https://github.com/termux/termux-packages)、[Termux PRoot](https://github.com/termux/proot)：PRoot、libandroid-shmem 和 libtalloc 的 Android 构建与兼容支持。
 - [Ubuntu Base](https://cdimage.ubuntu.com/ubuntu-base/)：Linux rootfs 基础镜像。
+- [Termux PRoot Distro](https://github.com/termux/proot-distro)：可选的 Debian 13 系统镜像。
 - [Node.js](https://nodejs.org/)：框架运行环境。
 
 ### Android 与开发库

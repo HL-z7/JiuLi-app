@@ -15,6 +15,54 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class ProtocolAdaptersTest {
+    @Test fun pokeFallsBackOnlyWhenServerDoesNotImplementUnifiedAction() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(404))
+            server.enqueue(MockResponse().setBody("""{"status":"ok","retcode":0}"""))
+            server.enqueue(MockResponse().setBody("""{"status":"failed","retcode":100,"message":"rate limit"}"""))
+            val adapter = OneBotV11Adapter()
+            adapter.connect(ProtocolConfig(ProtocolKind.NAPCAT, server.url("/").toString(), allowLanHttp = true, selfId = "123456")) {}
+            try {
+                val room = ChatSession("group:456", "测试群", true)
+                assertTrue(adapter.action("poke", room, JSONObject().put("user_id", "789")).isSuccess)
+                assertEquals("/send_poke", server.takeRequest(5, TimeUnit.SECONDS)?.path)
+                val alternate = requireNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+                assertEquals("/group_poke", alternate.path)
+                val body = JSONObject(alternate.body.readUtf8())
+                assertEquals(456L, body.getLong("group_id"))
+                assertEquals(789L, body.getLong("user_id"))
+                assertTrue(adapter.action("poke", ChatSession("private:789", "测试好友", false), JSONObject()).isFailure)
+                assertEquals(3, server.requestCount)
+            } finally { adapter.disconnect() }
+        }
+    }
+
+    @Test fun pokeNoticesUseCorrectPeerAndShowBothParticipants() = runBlocking {
+        MockWebServer().use { server ->
+            val received = java.util.concurrent.LinkedBlockingQueue<MessageEnvelope>()
+            server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    webSocket.send("""{"post_type":"notice","notice_type":"friend_poke","self_id":123,"user_id":789,"operator_id":123,"target_id":789,"target_name":"小璃","time":1700000000}""")
+                    webSocket.send("""{"post_type":"notice","notice_type":"notify","sub_type":"poke","self_id":123,"group_id":456,"user_id":789,"target_id":123,"time":1700000001}""")
+                }
+            }))
+            val adapter = OneBotV11Adapter()
+            val config = ProtocolConfig(ProtocolKind.NAPCAT, server.url("/").toString(),
+                eventWebSocketUrl = server.url("/events").toString().replace("http:", "ws:"), selfId = "123", allowLanHttp = true)
+            adapter.connect(config) { received.add(it) }
+            try {
+                val outgoing = requireNotNull(received.poll(5, TimeUnit.SECONDS))
+                val incoming = requireNotNull(received.poll(5, TimeUnit.SECONDS))
+                assertEquals("private:789", outgoing.sessionId)
+                assertTrue(outgoing.isOutgoing)
+                assertEquals("我 戳了戳 小璃", outgoing.text)
+                assertEquals("group:456", incoming.sessionId)
+                assertFalse(incoming.isOutgoing)
+                assertEquals("789 戳了戳 我", incoming.text)
+            } finally { adapter.disconnect() }
+        }
+    }
+
     @Test fun icqqHistoryPreviewUsesStructuredMediaInsteadOfRawFileHashes() = runBlocking {
         MockWebServer().use { server ->
             server.dispatcher = object : Dispatcher() {

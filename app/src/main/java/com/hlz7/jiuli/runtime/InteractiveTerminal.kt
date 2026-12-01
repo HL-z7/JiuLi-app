@@ -22,11 +22,12 @@ class InteractiveTerminal private constructor(context: Context) {
     @Volatile private var process: Process? = null
     private data class Frame(val type: Int, val data: ByteArray)
     private var input: Channel<Frame>? = null
-    private var stopRequested = false
+    @Volatile private var stopRequested = false
     private var sessionJob: Job? = null
     @Volatile private var dimensions = 100 to 28
     val history = TerminalHistory(app)
 
+    @OptIn(DelicateCoroutinesApi::class, ExperimentalCoroutinesApi::class)
     @Synchronized fun start() {
         check(sessionJob?.isActive != true) { "请等待上次会话保存与共享同步结束" }
         stopRequested = false
@@ -35,7 +36,7 @@ class InteractiveTerminal private constructor(context: Context) {
         RuntimeService.request(app, RuntimeService.ACTION_KEEP)
         val frames = Channel<Frame>(32)
         input = frames
-        sessionJob = scope.launch {
+        sessionJob = scope.launch(start = CoroutineStart.ATOMIC) {
             var archive: Job? = null
             var writer: Job? = null
             var opened = false
@@ -77,7 +78,12 @@ class InteractiveTerminal private constructor(context: Context) {
                     }
                 }
                 archive = launch {
-                    while (isActive) { delay(3000); saveHistory(0) }
+                    var saved: String? = null
+                    while (isActive) {
+                        delay(3000)
+                        val transcript = state.value.transcript
+                        if (saved != transcript) { saveHistory(0); saved = transcript }
+                    }
                 }
                 owned.inputStream.reader(Charsets.UTF_8).use { reader ->
                     val chars = CharArray(4096)
@@ -100,7 +106,7 @@ class InteractiveTerminal private constructor(context: Context) {
                 frames.close()
                 process?.destroy(); process = null
                 writer?.cancelAndJoin(); archive?.cancelAndJoin()
-                saveHistory(System.currentTimeMillis())
+                if (opened) saveHistory(System.currentTimeMillis())
                 mutable.update { it.copy(running = false, opening = false) }
                 val runtime = RuntimeManager.get(app)
                 try {
@@ -126,7 +132,15 @@ class InteractiveTerminal private constructor(context: Context) {
     fun clear() { mutable.update {
         it.copy(transcript = "", outputOffset = it.outputOffset + it.transcript.length, clearGeneration = it.clearGeneration + 1)
     } }
-    fun stop() { stopRequested = true; process?.destroy(); if (process == null) sessionJob?.cancel() }
+    @Synchronized fun stop() {
+        stopRequested = true
+        val owned = process
+        if (owned == null) sessionJob?.cancel()
+        else scope.launch {
+            owned.destroy()
+            if (!owned.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) owned.destroyForcibly()
+        }
+    }
     private fun saveHistory(ended: Long) {
         val current = mutable.value
         if (current.sessionId.isEmpty()) return

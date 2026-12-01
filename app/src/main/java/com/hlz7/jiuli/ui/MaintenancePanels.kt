@@ -25,50 +25,72 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
-fun StoragePanel(initiallyOpen: Boolean = false) {
+fun StoragePanel(onDismiss: () -> Unit) {
     val context = LocalContext.current
     val storage = remember { AppStorage(context) }
     val scope = rememberCoroutineScope()
     var total by remember { mutableLongStateOf(0) }
     var entries by remember { mutableStateOf(emptyList<StorageBucket>()) }
     var selected by remember { mutableStateOf(emptySet<String>()) }
-    var open by remember { mutableStateOf(initiallyOpen) }
     var confirm by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
-    fun refresh() { scope.launch {
+    fun refresh(resultMessage: String? = null) { scope.launch {
         busy = true
         try {
             val result = storage.inspect(); total = result.first; entries = result.second
-            selected = entries.filter { it.defaultSelected }.map { it.id }.toSet()
-            message = if (storage.skippedEntries > 0) "已跳过 ${storage.skippedEntries} 个不可访问的系统条目；可清理类别仍可正常使用。" else null
+            selected = entries.filter { it.defaultSelected && it.blocked == null && it.bytes > 0L }.map { it.id }.toSet()
+            message = resultMessage ?: if (storage.skippedEntries > 0) "统计时跳过 ${storage.skippedEntries} 个不可访问的条目，占用值为估算。" else null
         }
         catch (failure: Exception) { message = failure.message }
         finally { busy = false }
     } }
     LaunchedEffect(Unit) { refresh() }
-    Panel {
-        SectionHeading("App 存储", "应用本体与私有数据约 ${formatBytes(total)}")
-        Text(message ?: "按类别选择清理；运行环境、配置、插件与账号凭据不会作为缓存清理。",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        OutlinedButton(onClick = { open = true; refresh() }, enabled = !busy) { Icon(Icons.Rounded.CleaningServices, null); Spacer(Modifier.width(7.dp)); Text("管理存储占用") }
-    }
-    if (open) Dialog(onDismissRequest = { if (!busy) open = false },
+    Dialog(onDismissRequest = { if (!busy) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background.copy(alpha = 1f)) {
+        DialogSystemBars()
+        Surface(Modifier.fillMaxSize().then(entranceMotion("storage-manager", panel = true)), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-        WorkspaceHeader("存储管理", "应用与私有数据约 ${formatBytes(total)}") {
-            IconButton(onClick = { open = false }, enabled = !busy) { Icon(Icons.Rounded.Close, "关闭存储管理") }
+        WorkspaceHeader("存储管理", "查看占用与可清理内容") {
+            IconButton(onClick = { refresh() }, enabled = !busy) { Icon(Icons.Rounded.Refresh, "重新统计") }
+            IconButton(onClick = onDismiss, enabled = !busy) { Icon(Icons.Rounded.Close, "关闭存储管理") }
         }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         message?.let { Text(it, Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall) }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            items(entries, key = { it.id }) { entry ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(entry.id in selected, { selected = if (it) selected + entry.id else selected - entry.id }, enabled = !busy)
-                    Column(Modifier.weight(1f)) {
-                        Text("${entry.name} · ${formatBytes(entry.bytes)}", style = MaterialTheme.typography.titleSmall)
-                        Text(entry.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val cleanable = entries.filter { it.blocked == null }
+        val cacheIds = setOf("downloads", "media", "exports", "updates", "wallpapers", "aptArchives", "aptIndexes", "runtimeTemp")
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            item {
+                Panel {
+                    Text(formatBytes(total), style = MaterialTheme.typography.headlineMedium)
+                    Text("应用与私有数据 · 当前可清理约 ${formatBytes(cleanable.sumOf { it.bytes })}",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row {
+                        TextButton({ selected = cleanable.filter { it.id in cacheIds && it.bytes > 0 }.map { it.id }.toSet() },
+                            enabled = !busy) { Text("选择缓存") }
+                        TextButton({ selected = emptySet() }, enabled = !busy && selected.isNotEmpty()) { Text("取消选择") }
+                    }
+                }
+            }
+            for ((label, group) in listOf("缓存与下载" to entries.filter { it.id in cacheIds },
+                "历史记录与本地保存" to entries.filterNot { it.id in cacheIds })) {
+                if (group.isEmpty()) continue
+                item { Text(label, Modifier.padding(top = 10.dp), style = MaterialTheme.typography.titleMedium) }
+                items(group, key = { it.id }) { entry ->
+                    val enabled = !busy && entry.blocked == null && entry.bytes > 0
+                    val toggle = { checked: Boolean -> selected = if (checked) selected + entry.id else selected - entry.id }
+                    Surface(onClick = { toggle(entry.id !in selected) }, enabled = enabled, shape = CardShape,
+                        color = if (entry.id in selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = surfaceOutline()) {
+                        Row(Modifier.fillMaxWidth().padding(end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(entry.id in selected, onCheckedChange = toggle, enabled = enabled)
+                            Column(Modifier.weight(1f).padding(vertical = 11.dp)) {
+                                Text(entry.name, style = MaterialTheme.typography.titleSmall)
+                                Text(entry.blocked ?: entry.description, style = MaterialTheme.typography.bodySmall,
+                                    color = if (entry.blocked != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Text(formatBytes(entry.bytes), Modifier.padding(start = 10.dp), style = MaterialTheme.typography.labelLarge)
+                        }
                     }
                 }
             }
@@ -82,13 +104,18 @@ fun StoragePanel(initiallyOpen: Boolean = false) {
     }
     if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("清理选中的内容？") },
         text = { Text(entries.filter { it.id in selected }.joinToString("\n") { "${it.name}：${formatBytes(it.bytes)}" } +
-            if (selected.any { it in setOf("stickers", "outgoing", "backups") }) "\n所选项包含主动保存的内容或恢复副本，删除后无法从本机恢复。" else "") },
+            if (selected.any { it !in setOf("downloads", "media", "exports", "updates", "wallpapers", "aptArchives", "aptIndexes", "runtimeTemp") })
+                "\n所选项包含历史记录或恢复副本，清理后无法恢复。" else "") },
         confirmButton = { TextButton(onClick = {
             confirm = false; busy = true
             scope.launch {
-                try { val bytes = storage.clean(selected); message = "已清理 ${formatBytes(bytes)}"; open = false }
-                catch (failure: Exception) { message = failure.message ?: "清理失败"; open = false }
-                finally { busy = false; refresh() }
+                try {
+                    val result = storage.clean(selected)
+                    val skipped = entries.mapNotNull { item -> result.skipped[item.id]?.let { "${item.name}：$it" } }.joinToString("\n")
+                    refresh("已清理 ${formatBytes(result.bytes)}" +
+                        if (skipped.isBlank()) "" else "\n$skipped")
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (failure: Exception) { message = failure.message ?: "清理失败"; busy = false }
             }
         }) { Text("确认清理") } }, dismissButton = { TextButton(onClick = { confirm = false }) { Text("保留") } })
 }

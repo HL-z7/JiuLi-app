@@ -4,6 +4,10 @@
   "ubuntuVersion": "24.04.3",
   "architectures": {
     "arm64-v8a": {
+      "debian": {
+        "url": "https://github.com/termux/proot-distro/releases/download/v4.26.0/debian-trixie-aarch64-pd-v4.26.0.tar.xz",
+        "sha256": "cda75346f2c9e09e8a802665745b5a7e2bd6d8584dbf1c86c8c57ef54c4e2d3c"
+      },
       "ubuntu": {
         "url": "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.3-base-arm64.tar.gz",
         "sha256": "7b2dced6dd56ad5e4a813fa25c8de307b655fdabc6ea9213175a92c48dabb048"
@@ -31,6 +35,10 @@
       }
     },
     "x86_64": {
+      "debian": {
+        "url": "https://github.com/termux/proot-distro/releases/download/v4.26.0/debian-trixie-x86_64-pd-v4.26.0.tar.xz",
+        "sha256": "e2edc15363395936cf0cba8c440a108458dba58fb496d3d962909d7a8d9777ae"
+      },
       "ubuntu": {
         "url": "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.3-base-amd64.tar.gz",
         "sha256": "6bc2cde3930ad088b3bb46fa45279e96d25bc3810f209850ecbe4722711874f9"

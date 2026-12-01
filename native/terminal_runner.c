@@ -13,6 +13,7 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <termios.h>
+#include <time.h>
 #include <unistd.h>
 
 /* Private stdio protocol: type:u8, length:u32be, payload. 0=data, 1=resize,
@@ -55,6 +56,7 @@ int main(int argc, char **argv) {
     if (ptsname_r(master, slave_name, sizeof(slave_name)) != 0) return 70;
     struct winsize size = { .ws_row = (unsigned short) rows, .ws_col = (unsigned short) columns };
     if (ioctl(master, TIOCSWINSZ, &size) < 0) return 70;
+    if (fcntl(master, F_SETFL, O_NONBLOCK) < 0) return 70;
     pid_t parent = getpid();
     pid_t child = fork();
     if (child < 0) return 71;
@@ -70,25 +72,40 @@ int main(int argc, char **argv) {
         perror("terminal-runner: exec"); _exit(127);
     }
     unsigned char incoming[8197], output[8192];
-    size_t used = 0, expected = 5;
-    int input_closed = 0, failed = 0;
+    size_t used = 0, expected = 5, pending_offset = 0, pending_size = 0;
+    int input_closed = 0, failed = 0, terminal_closed = 0;
     while (!stopping) {
-        struct pollfd fds[2] = {{ master, POLLIN, 0 }, { input_closed ? -1 : STDIN_FILENO, POLLIN, 0 }};
+        struct pollfd fds[2] = {
+            { master, POLLIN | (pending_size ? POLLOUT : 0), 0 },
+            { input_closed || pending_size ? -1 : STDIN_FILENO, POLLIN, 0 }
+        };
         int ready = poll(fds, 2, 500);
         if (ready < 0 && errno == EINTR) continue;
         if (ready < 0) { failed = 1; break; }
         if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
             ssize_t count = read(master, output, sizeof(output));
-            if (count <= 0) break;
-            if (write_all(STDOUT_FILENO, output, (size_t) count) < 0) break;
+            if (count <= 0 && !(count < 0 && (errno == EAGAIN || errno == EINTR))) {
+                terminal_closed = count == 0 || errno == EIO;
+                break;
+            }
+            if (count > 0 && write_all(STDOUT_FILENO, output, (size_t) count) < 0) break;
+        }
+        /* Keep draining guest output even when its input buffer is full. */
+        if (pending_size && (fds[0].revents & POLLOUT)) {
+            ssize_t count = write(master, incoming + pending_offset, pending_size);
+            if (count < 0 && errno != EAGAIN && errno != EINTR) break;
+            if (count > 0) {
+                pending_offset += (size_t) count;
+                pending_size -= (size_t) count;
+            }
         }
         if (fds[1].revents & (POLLIN | POLLHUP | POLLERR)) {
             ssize_t count = read(STDIN_FILENO, incoming + used, expected - used);
             if (count < 0 && errno == EINTR) continue;
             if (count <= 0) {
                 if (used) { failed = 1; break; }
-                const char eof = 4;
-                write_all(master, &eof, 1);
+                incoming[0] = 4;
+                pending_offset = 0; pending_size = 1;
                 input_closed = 1;
                 continue;
             }
@@ -101,7 +118,7 @@ int main(int argc, char **argv) {
                 expected = 5 + length;
             }
             if (used == expected) {
-                if (incoming[0] == 0 && write_all(master, incoming + 5, used - 5) < 0) break;
+                if (incoming[0] == 0) { pending_offset = 5; pending_size = used - 5; }
                 if (incoming[0] == 1) {
                     unsigned int cols = ((unsigned int) incoming[5] << 8) | incoming[6];
                     unsigned int lines = ((unsigned int) incoming[7] << 8) | incoming[8];
@@ -110,8 +127,8 @@ int main(int argc, char **argv) {
                     if (ioctl(master, TIOCSWINSZ, &size) < 0) { failed = 1; break; }
                 }
                 if (incoming[0] == 2) {
-                    const char eof = 4;
-                    write_all(master, &eof, 1);
+                    incoming[0] = 4;
+                    pending_offset = 0; pending_size = 1;
                     input_closed = 1;
                 }
                 used = 0; expected = 5;
@@ -119,6 +136,15 @@ int main(int argc, char **argv) {
         }
         siginfo_t info = {0};
         if (waitid(P_PID, (id_t) child, &info, WEXITED | WNOHANG | WNOWAIT) == 0 && info.si_pid == child && ready == 0) break;
+    }
+    /* Linux can report PTY hangup just before the shell's normal exit becomes waitable. */
+    if (terminal_closed && !stopping) {
+        const struct timespec pause = { .tv_nsec = 10000000L };
+        for (int i = 0; i < 20 && !stopping; ++i) {
+            siginfo_t info = {0};
+            if (waitid(P_PID, (id_t) child, &info, WEXITED | WNOHANG | WNOWAIT) < 0 || info.si_pid == child) break;
+            nanosleep(&pause, NULL);
+        }
     }
     /* Child PID stays unreaped until after signalling, so a recycled PID cannot be targeted. */
     close(master);

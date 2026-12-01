@@ -53,6 +53,9 @@ class AppUpdates internal constructor(context: Context,
         }
     }
     fun reset() { if (!mutable.value.busy) mutable.value = AppUpdateState() }
+    internal fun forgetMissingApk() = mutable.update { state ->
+        if (state.apk?.isFile == false) state.copy(apk = null, phase = "已清理下载的更新包") else state
+    }
     fun check() {
         if (mutable.value.busy) return
         mutable.update { it.copy(busy = true, phase = "正在检查 App Release", error = null) }

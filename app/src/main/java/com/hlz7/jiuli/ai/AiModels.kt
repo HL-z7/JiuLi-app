@@ -142,11 +142,12 @@ data class AiWorkspace(val id: String = UUID.randomUUID().toString(), val name: 
 }
 
 data class AiSession(val id: String = UUID.randomUUID().toString(), val workspace: String, val title: String = "新会话",
-    val messages: String = "[]", val updated: Long = System.currentTimeMillis()) {
-    fun json() = JSONObject().put("id", id).put("workspace", workspace).put("title", title).put("messages", JSONArray(messages)).put("updated", updated)
+    val messages: String = "[]", val updated: Long = System.currentTimeMillis(), val interrupted: Boolean = false) {
+    fun json() = JSONObject().put("id", id).put("workspace", workspace).put("title", title)
+        .put("messages", JSONArray(messages)).put("updated", updated).put("interrupted", interrupted)
     companion object {
         fun read(o: JSONObject) = AiSession(o.getString("id"), o.getString("workspace"), o.getString("title"),
-            o.getJSONArray("messages").toString(), o.optLong("updated"))
+            o.getJSONArray("messages").toString(), o.optLong("updated"), o.optBoolean("interrupted"))
     }
 }
 

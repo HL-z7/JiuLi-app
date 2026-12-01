@@ -8,6 +8,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import java.util.concurrent.TimeUnit
 
 class RichMessagesTest {
     @Test fun nestedLongMessageKeepsResourceAndActualImageCandidates() {
@@ -29,15 +30,14 @@ class RichMessagesTest {
             }
             val panel = IcqqWebAdapter()
             panel.connect(ProtocolConfig(ProtocolKind.ICQQ_WEB, server.url("/hl-icqq-web").toString(), selfId = "123", allowLanHttp = true)) {}
+            assertEquals("/hl-icqq-web-ws", server.takeRequest(5, TimeUnit.SECONDS)?.path)
             assertTrue(panel.action("longMessage", null, JSONObject().put("id", "archive")).isSuccess)
-            var request = server.takeRequest()
-            if (request.path?.endsWith("-ws") == true) request = server.takeRequest()
-            assertEquals("/hl-icqq-web/api/bot/123/long-msg/archive", request.path)
+            assertEquals("/hl-icqq-web/api/bot/123/long-msg/archive", server.takeRequest(5, TimeUnit.SECONDS)?.path)
             panel.disconnect()
             val oneBot = OneBotV11Adapter()
             oneBot.connect(ProtocolConfig(ProtocolKind.NAPCAT, server.url("/").toString(), selfId = "123", allowLanHttp = true)) {}
             assertTrue(oneBot.action("longMessage", null, JSONObject().put("id", "archive")).isSuccess)
-            assertEquals("/get_forward_msg", server.takeRequest().path)
+            assertEquals("/get_forward_msg", server.takeRequest(5, TimeUnit.SECONDS)?.path)
             oneBot.disconnect()
         }
     }

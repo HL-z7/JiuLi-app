@@ -222,6 +222,7 @@ internal fun PhotoViewer(file: File, media: ChatMedia, onDismiss: () -> Unit) {
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
     var message by remember { mutableStateOf<String?>(null) }
+    var saveSticker by remember { mutableStateOf(false) }
     val transform = rememberTransformableState { zoom, pan, _ ->
         scale = (scale * zoom).coerceIn(1f, 6f)
         offset = if (scale == 1f) androidx.compose.ui.geometry.Offset.Zero else offset + pan
@@ -242,9 +243,9 @@ internal fun PhotoViewer(file: File, media: ChatMedia, onDismiss: () -> Unit) {
                         scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y
                     })
                 Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    FilledTonalButton(onClick = { scope.launch {
-                        try { media.saveFileAsSticker(file); message = "已保存到本地表情库" } catch (failure: Exception) { message = failure.message }
-                    } }, modifier = Modifier.weight(1f)) { Icon(Icons.Rounded.AddReaction, null); Spacer(Modifier.width(7.dp)); Text("保存表情") }
+                    FilledTonalButton(onClick = { saveSticker = true }, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Rounded.AddReaction, null); Spacer(Modifier.width(7.dp)); Text("保存表情")
+                    }
                     OutlinedButton(onClick = { scope.launch {
                         try {
                             val export = media.exportFile(file)
@@ -256,6 +257,9 @@ internal fun PhotoViewer(file: File, media: ChatMedia, onDismiss: () -> Unit) {
                 }
             }
         }
+    }
+    if (saveSticker) StickerSaveDialog(file, { saveSticker = false }, { message = "已保存到本地表情库" }) {
+        media.saveFileAsSticker(file, it)
     }
 }
 
@@ -319,37 +323,57 @@ private fun ForwardViewer(part: MessagePart?, cached: JSONArray?, config: Protoc
         DialogSystemBars()
         Surface(Modifier.fillMaxSize().then(entranceMotion("forward-viewer", panel = true)), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    val title = if (part?.type == "long_msg") "长消息" else "合并转发"
-                    Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                val title = if (part?.type == "long_msg") "长消息" else "合并转发"
+                WorkspaceHeader(title, items?.let { "共 ${it.length()} 条消息" } ?: "聊天记录") {
                     IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, "关闭消息详情") }
                 }
                 error?.let {
                     ErrorNotice(it, Modifier.padding(horizontal = 16.dp))
                     TextButton({ reload++ }, Modifier.padding(horizontal = 16.dp)) { Text("重新读取") }
                 }
-                if (items == null && error == null) CircularProgressIndicator(Modifier.padding(24.dp))
-                val messages = remember(items?.toString()) {
+                if (items == null && error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                val messages = remember(items) {
                     val array = items ?: JSONArray()
                     (0 until minOf(array.length(), 200)).map { index ->
                         val item = array.optJSONObject(index) ?: JSONObject()
                         val row = item.optJSONObject("_app_preview") ?: item
                         val sender = row.optJSONObject("sender") ?: JSONObject()
                         val content = MessageContent.nodeParts(row)
-                        MessageEnvelope("forward:$index", "private:0", row.optString("user_id"),
-                            row.optString("nickname").ifBlank { sender.optString("nickname") }.ifBlank { row.optString("name", "消息节点") },
+                        val id = row.optString("user_id").ifBlank { row.optString("uin") }.ifBlank { sender.optString("user_id") }
+                        val name = row.optString("nickname").ifBlank { sender.optString("card") }.ifBlank { sender.optString("nickname") }
+                            .ifBlank { row.optString("name") }.ifBlank { id.ifBlank { "消息节点" } }
+                        MessageEnvelope("forward:$index", "private:0", id, name,
                             row.optString("text").ifBlank { MessageContent.summary(content) }.ifBlank { "节点 #${row.optString("id")}，协议端未返回展开内容" },
-                            false, row.optLong("time").let { if (it in 1..9_999_999_999L) it * 1000 else it },
+                            false, row.optLong("time", row.optLong("timestamp")).let { if (it in 1..9_999_999_999L) it * 1000 else it },
                             JSONObject().put("message", content).toString())
                     }
                 }
-                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    itemsIndexed(messages) { _, message ->
-                        Panel {
-                            Text(message.senderName, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                            RichMessageContent(message, config, controller, online, depth)
-                            Text(formatTime(message.timestamp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (items != null && messages.isEmpty()) {
+                    Box(Modifier.fillMaxWidth().padding(24.dp)) {
+                        EmptyPanel(Icons.Rounded.Forum, "没有可展开的消息", "协议端返回了空记录，可尝试重新读取。")
+                    }
+                    if (cached == null) TextButton({ reload++ }, Modifier.padding(horizontal = 16.dp)) { Text("重新读取") }
+                }
+                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
+                    itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
+                        Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = surfaceOutline(), modifier = Modifier.padding(bottom = 8.dp)) {
+                            Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                QqAvatar(message.senderId, message.senderName, config, online = online, modifier = Modifier.size(38.dp))
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(message.senderName, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
+                                            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                        if (message.timestamp > 0) Text(formatTime(message.timestamp, "MM-dd HH:mm"),
+                                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    SelectionContainer { RichMessageContent(message, config, controller, online, depth) }
+                                }
+                            }
                         }
+                    }
+                    if ((items?.length() ?: 0) > messages.size) item {
+                        Text("已显示前 ${messages.size} 条", Modifier.padding(12.dp), style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }

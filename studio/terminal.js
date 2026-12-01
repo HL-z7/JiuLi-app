@@ -85,14 +85,16 @@ window.JiuLiTerminal = {
   bottom: () => { terminal.scrollToBottom(); if (copying) copyView.scrollTop = copyView.scrollHeight; },
   viewport: () => ({ top: terminal.buffer.active.viewportY, bottom: terminal.buffer.active.baseY }),
 };
+let writing = false;
 setInterval(() => {
-  if (document.hidden) return;
+  if (document.hidden || writing) return;
   const update = JSON.parse(JiuLi.output());
   if (update.reset) terminal.reset();
   if (update.data) {
     const data = update.data
       .replace(/(^|\r?\n)(fatal:|error:)([^\r\n]*)/g, "$1\x1b[31m$2$3\x1b[0m")
       .replace(/(^|\r?\n)(warning:)([^\r\n]*)/g, "$1\x1b[33m$2$3\x1b[0m");
-    terminal.write(data);
+    writing = true;
+    terminal.write(data, () => { writing = false; });
   }
 }, 80);
