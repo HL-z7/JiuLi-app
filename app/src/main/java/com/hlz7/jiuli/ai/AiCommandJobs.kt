@@ -9,6 +9,7 @@ import com.hlz7.jiuli.runtime.RuntimeManager
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
@@ -55,13 +56,17 @@ class AiCommandJobs private constructor(private val app: Context) {
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 withTimeout(seconds * 1000L) {
+                    val previous = mutable.getAndUpdate { rows -> rows.map { row ->
+                        if (row.id == id && row.state == "queued") row.copy(state = "running") else row
+                    } }
+                    if (previous.none { it.id == id && it.state == "queued" }) return@withTimeout
                     suspend fun execute() {
+                        currentCoroutineContext().ensureActive()
                         val process = if (workspace.framework) RuntimeManager.get(app).openShell(
                             "cd ${LocalManagement.quote("/root/jiuli" + directory.takeIf { it.isNotBlank() }?.let { "/$it" }.orEmpty())}\n$command")
                         else RuntimeManager.get(app).openIndependentShell(command, workingDirectory)
                         val owner = currentCoroutineContext()
                         val watcher = launch(start = CoroutineStart.UNDISPATCHED) { try { awaitCancellation() } finally { process.destroy() } }
-                        update(id) { it.copy(state = "running") }
                         try {
                             process.outputStream.close()
                             val tail = java.util.ArrayDeque<String>()
@@ -105,7 +110,12 @@ class AiCommandJobs private constructor(private val app: Context) {
         job.start()
         return id
     }
-    fun cancel(id: String, workspace: String) { require(record(id, workspace) != null); workers[id]?.cancel() }
+    fun cancel(id: String, workspace: String) {
+        require(record(id, workspace) != null)
+        update(id) { if (it.state == "queued") it.copy(state = "cancelled") else it }
+        workers[id]?.cancel()
+        scope.launch { save() }
+    }
     fun record(id: String, workspace: String) = mutable.value.firstOrNull { it.id == id && it.workspace == workspace }
     suspend fun await(id: String, workspace: String, seconds: Int): AiCommandRecord {
         require(record(id, workspace) != null && seconds in 0..3605)
