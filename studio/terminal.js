@@ -30,16 +30,32 @@ root.style.padding = "6px"; // FitAddon must see the same padding on its first m
 const fit = new FitAddon();
 terminal.loadAddon(fit);
 terminal.open(document.getElementById("root"));
-terminal.onResize(({ cols, rows }) => JiuLi.resize(cols, rows));
-let fitFrame = 0;
+let ptySizeTimer = 0, sentPtySize = false;
+terminal.onResize(({ cols, rows }) => {
+  clearTimeout(ptySizeTimer);
+  if (!sentPtySize) {
+    sentPtySize = true;
+    JiuLi.resize(cols, rows);
+  } else {
+    // Animate the viewport locally. Avoid waking the shell for every intermediate IME height.
+    ptySizeTimer = setTimeout(() => JiuLi.resize(cols, rows), 75);
+  }
+});
+let fitFrame = 0, fitTimer = 0, lastFit = -Infinity;
 function resize() {
-  if (fitFrame) return;
-  fitFrame = requestAnimationFrame(() => {
-    fitFrame = 0;
-    // The IME animation can leave this view temporarily hidden or at zero height.
-    if (root.clientWidth <= 12 || root.clientHeight <= 12) return;
-    fit.fit();
-  });
+  if (fitFrame || fitTimer) return;
+  const measure = () => {
+    fitTimer = 0;
+    fitFrame = requestAnimationFrame(() => {
+      fitFrame = 0;
+      if (root.clientWidth <= 12 || root.clientHeight <= 12) return;
+      lastFit = performance.now();
+      fit.fit();
+    });
+  };
+  const delay = 45 - (performance.now() - lastFit);
+  if (delay > 0) fitTimer = setTimeout(measure, delay);
+  else measure();
 }
 new ResizeObserver(resize).observe(root);
 resize();

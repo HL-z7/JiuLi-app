@@ -64,7 +64,6 @@ fun EnvironmentScreen(state: RuntimeState, runtime: RuntimeManager, onInstall: (
                       focused: Boolean = false, onFocus: (Boolean) -> Unit = {}) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val context = LocalContext.current
-    val terminalKeyboard = tab == 2 && WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
     val cancelMirror: (() -> Unit)? = if (state.switchingMirror) {
         { RuntimeService.request(context, RuntimeService.ACTION_CANCEL_MIRROR) }
     } else null
@@ -78,7 +77,7 @@ fun EnvironmentScreen(state: RuntimeState, runtime: RuntimeManager, onInstall: (
     LaunchedEffect(tab) { if (tab != 0) onFocus(true) }
     androidx.activity.compose.BackHandler(tab != 0) { tab = 0; onFocus(false) }
     Column(Modifier.fillMaxSize()) {
-        if (!terminalKeyboard) Column(Modifier.padding(horizontal = 12.dp)) {
+        Column(Modifier.padding(horizontal = 12.dp)) {
             WorkspaceHeader(when (tab) { 1 -> "运行日志"; 2 -> "交互终端"; else -> "运行环境" }) {
                 if (tab != 0) IconButton(onClick = { onFocus(!focused) }) { Icon(if (focused) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen, if (focused) "退出控制台专注模式" else "进入控制台专注模式") }
                 IconButton(onClick = { tab = 0; onFocus(false); scope.launch {
