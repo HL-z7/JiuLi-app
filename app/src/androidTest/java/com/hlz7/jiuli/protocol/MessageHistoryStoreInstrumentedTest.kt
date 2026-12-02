@@ -18,6 +18,7 @@ class MessageHistoryStoreInstrumentation : Instrumentation() {
     private var advanced = false
     private var console = false
     private var interaction = false
+    private var runtimeDocuments = false
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         features = arguments?.getString("features") == "true"
@@ -26,11 +27,21 @@ class MessageHistoryStoreInstrumentation : Instrumentation() {
         advanced = arguments?.getString("advanced") == "true"
         console = arguments?.getString("console") == "true"
         interaction = arguments?.getString("interaction") == "true"
+        runtimeDocuments = arguments?.getString("runtimeDocuments") == "true"
         Log.i("JiuLiHistoryTest", "instrumentation created")
         start()
     }
 
     override fun onStart() {
+        if (runtimeDocuments) {
+            try {
+                com.hlz7.jiuli.RuntimeDocumentsChecks(this).run()
+                finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "PASS live SAF file, read-only scope and revoked grants") })
+            } catch (failure: Throwable) {
+                finish(Activity.RESULT_CANCELED, Bundle().apply { putString("stream", failure.stackTraceToString()) })
+            }
+            return
+        }
         if (interaction) {
             try {
                 com.hlz7.jiuli.InteractionChecks(this).run()

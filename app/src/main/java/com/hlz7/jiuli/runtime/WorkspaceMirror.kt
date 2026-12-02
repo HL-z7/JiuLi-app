@@ -33,6 +33,9 @@ class WorkspaceMirror(context: Context) {
         .getString(KEY_TREE, null)?.let(Uri::parse)
 
     fun selectTree(uri: Uri?) {
+        require(uri?.authority != RuntimeDocumentsAccess.authority(app)) {
+            "JiuLi 系统入口已经指向运行目录，请另选手机存储里的可写文件夹作为共享位置"
+        }
         var name: String? = null
         if (uri != null) {
             require(DocumentsContract.isTreeUri(uri)) { "请选择一个文件夹" }

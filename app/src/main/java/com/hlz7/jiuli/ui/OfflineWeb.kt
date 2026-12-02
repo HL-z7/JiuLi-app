@@ -31,15 +31,18 @@ internal fun offlineWeb(context: Context, script: String, dark: Boolean, bridge:
         <link rel="stylesheet" href="/studio/$script.css">
         <style>html,body{position:absolute;inset:0;width:100%;height:100%;margin:0;overflow:hidden;background:$background;color:$foreground}
         #root{position:absolute;inset:0;min-height:0;overflow:hidden}*{box-sizing:border-box}
-        .cm-editor{height:100%;min-height:0}.cm-scroller{min-height:0}</style></head>
+        .cm-editor{height:100%;min-height:0}.cm-scroller{min-height:0}
+        .jiuli-zoom-badge{position:absolute;z-index:2;top:12px;right:14px;pointer-events:none;
+        background:#253247;color:#fff;border-radius:14px;padding:6px 11px;font:13px sans-serif}</style></head>
         <body><div id="root"></div><script>window.onerror=function(m){JiuLi.failure(String(m));};
         window.addEventListener('unhandledrejection',function(e){JiuLi.failure(String(e.reason));});</script>
         <script src="/studio/$script.js" onerror="JiuLi.failure('离线组件加载失败')"></script></body></html>"""
     return WebView(context).apply {
         layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         setBackgroundColor(Color.parseColor(background))
-        // Keep scrolling/canvas work on the GPU. EditorActivity retains a native text fallback for OEM issues.
+        // Keep this interop view in its own layer so it cannot paint over the Compose toolbar.
         setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        clipToOutline = true
         setOnTouchListener { view, event ->
             view.parent?.requestDisallowInterceptTouchEvent(event.actionMasked != android.view.MotionEvent.ACTION_UP &&
                 event.actionMasked != android.view.MotionEvent.ACTION_CANCEL)
@@ -72,7 +75,9 @@ internal fun offlineWeb(context: Context, script: String, dark: Boolean, bridge:
                 return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
             }
             override fun onPageFinished(view: WebView, url: String?) {
-                view.post { view.requestLayout(); view.invalidate(); view.evaluateJavascript("window.dispatchEvent(new Event('resize'))", null) }
+                if (script == "terminal") view.post {
+                    view.requestLayout(); view.invalidate(); view.evaluateJavascript("window.dispatchEvent(new Event('resize'))", null)
+                }
             }
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                 // The host removes the dead view and releases it. Chromium console diagnostics

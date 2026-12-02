@@ -60,6 +60,7 @@ fun FilesScreen(state: RuntimeState, runtime: RuntimeManager, actions: Workspace
     var preview by remember { mutableStateOf<Pair<List<String>, WorkspaceFile>?>(null) }
     var menu by remember { mutableStateOf(false) }
     var folderSettings by remember { mutableStateOf(false) }
+    var systemFiles by remember { mutableStateOf(false) }
     var sort by rememberSaveable { mutableIntStateOf(0) }
     var grid by rememberSaveable { mutableStateOf(false) }
     var hidden by rememberSaveable { mutableStateOf(false) }
@@ -127,6 +128,8 @@ fun FilesScreen(state: RuntimeState, runtime: RuntimeManager, actions: Workspace
                     DropdownMenuItem(text = { Text("文件回收站") }, onClick = { recycleBin = true; menu = false })
                     DropdownMenuItem(text = { Text("多选文件") }, onClick = { selecting = true; menu = false })
                     DropdownMenuItem(text = { Text("共享目录设置") }, onClick = { folderSettings = true; menu = false })
+                    DropdownMenuItem(text = { Text("系统文件访问") }, leadingIcon = { Icon(Icons.Rounded.FolderShared, null) },
+                        onClick = { systemFiles = true; menu = false })
                     DropdownMenuItem(text = { Text("刷新目录") }, onClick = { refresh++; menu = false })
                     listOf("按名称", "按修改时间", "按大小").forEachIndexed { index, title ->
                         DropdownMenuItem(text = { Text(title + if (sort == index) " ✓" else "") }, onClick = { sort = index; menu = false })
@@ -277,6 +280,7 @@ fun FilesScreen(state: RuntimeState, runtime: RuntimeManager, actions: Workspace
         if (selectedPaths.isEmpty()) selecting = false
     }) { operation = null } }
     if (recycleBin) FileRecycleBin(manager, { refresh++ }) { recycleBin = false }
+    if (systemFiles) RuntimeDocumentsDialog { systemFiles = false }
     if (folderSettings) Dialog(onDismissRequest = { folderSettings = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxWidth().padding(16.dp).then(entranceMotion("folder-settings", panel = true)), color = MaterialTheme.colorScheme.background,
             shape = RoundedCornerShape(24.dp), border = surfaceOutline()) {

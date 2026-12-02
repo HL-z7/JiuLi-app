@@ -30,10 +30,10 @@ import { installEditorPinch } from "./editor-zoom.js";
 const initial = JSON.parse(JiuLi.initial());
 const extension = initial.name.split(".").pop().toLowerCase();
 const theme = new Compartment();
-const font = new Compartment();
 const linePalette = new Compartment();
 let fontSize = initial.fontSize || 14;
-const fontStyle = () => EditorView.theme({ "&": { fontSize: `${fontSize}px` } });
+const root = document.getElementById("root");
+root.style.setProperty("--jiuli-editor-font", `${fontSize}px`);
 installSearchStyles(initial.dark, initial.accent);
 const language =
   ["js", "mjs", "cjs", "jsx"].includes(extension) ? javascript({ jsx: true }) :
@@ -92,12 +92,11 @@ const view = new EditorView({
       EditorState.tabSize.of(initial.tabSize || 2),
       indentUnit.of(" ".repeat(initial.tabSize || 2)),
       EditorView.theme({
-        "&": { height: "100%" },
+        "&": { height: "100%", fontSize: "var(--jiuli-editor-font)" },
         ".cm-scroller": { overflow: "auto", fontFamily: "monospace" },
         ".cm-content": { paddingBottom: "40px" },
         ".cm-search": { padding: "10px", fontSize: `${initial.fontSize || 14}px` },
       }),
-      font.of(fontStyle()),
       EditorView.updateListener.of((update) => {
         if (!update.docChanged) return;
         clearTimeout(notifyTimer);
@@ -105,18 +104,24 @@ const view = new EditorView({
       }),
     ],
   }),
-  parent: document.getElementById("root"),
+  parent: root,
 });
-function setFontSize(size, anchor = null) {
+function anchorAt(x, y) {
+  const bounds = view.scrollDOM.getBoundingClientRect();
+  const offset = Math.max(0, Math.min(bounds.height - 2, (y ?? bounds.top + 2) - bounds.top));
+  const block = view.lineBlockAtHeight(bounds.top + offset - view.documentTop);
+  const pos = x == null ? block.from : view.posAtCoords({ x, y: bounds.top + offset }) ?? block.from;
+  return { pos, offset };
+}
+function setFontSize(size, anchor = anchorAt()) {
   const next = Math.max(8, Math.min(32, size));
   if (next === fontSize) return;
   fontSize = next;
-  view.dispatch({ effects: [font.reconfigure(fontStyle()),
-    ...(anchor == null ? [] : [EditorView.scrollIntoView(anchor, { y: "center" })])] });
-  view.requestMeasure();
+  root.style.setProperty("--jiuli-editor-font", `${fontSize}px`);
+  view.dispatch({ effects: EditorView.scrollIntoView(anchor.pos, { y: "start", yMargin: anchor.offset, x: "nearest" }) });
   if (typeof JiuLi.zoom === "function") JiuLi.zoom(fontSize);
 }
-installEditorPinch(view, () => fontSize, setFontSize);
+installEditorPinch(view, () => fontSize, anchorAt, setFontSize);
 window.JiuLiEditor = {
   setFontSize,
   fontSize: () => fontSize,
@@ -166,7 +171,7 @@ window.JiuLiEditor = {
     } catch (error) { JiuLi.message(error.message || String(error)); }
   },
 };
-JiuLi.ready(view.state.doc.lines, view.state.doc.length);
-
-window.addEventListener("resize",()=>view.requestMeasure());
-requestAnimationFrame(()=>view.requestMeasure());
+requestAnimationFrame(() => {
+  view.requestMeasure();
+  JiuLi.ready(view.state.doc.lines, view.state.doc.length);
+});

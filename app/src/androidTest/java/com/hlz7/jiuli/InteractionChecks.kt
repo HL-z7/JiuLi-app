@@ -65,12 +65,28 @@ class InteractionChecks(private val owner: Instrumentation) {
             touch(web!!, pinch = true)
             Thread.sleep(250)
             check(eval(web!!, "window.JiuLiEditor.fontSize()").toInt() > 14) { "真实双指手势没有改变代码字号" }
+            val editorScroll = "document.querySelector('.cm-scroller').scrollTop"
+            eval(web!!, "$editorScroll=26000;'ok'")
+            Thread.sleep(170)
             repeat(5) {
                 touch(web!!, pinch = true, shrink = true)
                 touch(web!!, pinch = true)
+                val beforeScroll = eval(web!!, editorScroll).toDouble()
+                touch(web!!, pinch = false)
+                Thread.sleep(120)
+                check(eval(web!!, editorScroll).toDouble() < beforeScroll) { "快速缩放后无法向上滚动" }
+                check(eval(web!!, """
+                    (() => {
+                      const viewport = document.querySelector('.cm-scroller').getBoundingClientRect();
+                      return [...document.querySelectorAll('.cm-line')].some(line => {
+                        const rect = line.getBoundingClientRect();
+                        return line.textContent.includes('const entry') && rect.bottom > viewport.top && rect.top < viewport.bottom;
+                      }) && !document.querySelector('.cm-content').style.transform;
+                    })()
+                """.trimIndent()) == "true") { "快速缩放与滚动后当前视口没有代码正文" }
             }
             eval(web!!, """
-                const editor = document.querySelector('.cm-editor');
+                const editor = document.querySelector('.cm-scroller');
                 const fingers = [40,120].map((x,i) => new Touch({identifier:i,target:editor,clientX:x,clientY:250}));
                 editor.dispatchEvent(new TouchEvent('touchstart', {touches:fingers,bubbles:true,cancelable:false}));
                 editor.dispatchEvent(new TouchEvent('touchmove', {touches:fingers,bubbles:true,cancelable:false}));

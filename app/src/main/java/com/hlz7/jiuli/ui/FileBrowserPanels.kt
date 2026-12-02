@@ -78,7 +78,7 @@ private fun FileMenuItem(label: String, icon: ImageVector, destructive: Boolean,
 }
 
 internal fun openFileExternally(context: Context, file: WorkspaceFile, preferEditor: Boolean = false): String? {
-    if (file.uri == Uri.EMPTY) return "运行目录里的文件夹只能在 App 内浏览，外部文件管理器可打开授权的共享目录。"
+    if (file.uri == Uri.EMPTY) return "可在「文件 → 系统文件访问」启用 JiuLi 入口，通过系统文件选择器浏览这个目录。"
     val mime = when {
         file.isDirectory -> DocumentsContract.Document.MIME_TYPE_DIR
         file.mime != "application/octet-stream" -> file.mime
