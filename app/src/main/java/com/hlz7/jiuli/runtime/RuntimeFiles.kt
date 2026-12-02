@@ -1,6 +1,7 @@
 package com.hlz7.jiuli.runtime
 
 import android.content.Context
+import android.provider.DocumentsContract
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -38,6 +39,22 @@ class RuntimeFiles(context: Context) {
             WorkspaceFile(it.name, it.isDirectory, if (it.isDirectory) -1 else it.length(), it.lastModified(),
                 if (it.isDirectory) android.net.Uri.EMPTY else FileProvider.getUriForFile(app, "${app.packageName}.files", it), "application/octet-stream")
         }.sortedWith(compareByDescending<WorkspaceFile> { it.isDirectory }.thenBy { it.name.lowercase() })
+    }
+
+    suspend fun entry(path: List<String>, shared: Boolean): WorkspaceFile {
+        require(path.isNotEmpty()) { "请选择文件或子目录" }
+        return list(path.dropLast(1), shared).firstOrNull { it.name == path.last() } ?: error("文件已移动或删除")
+    }
+
+    fun displayPath(path: List<String>, shared: Boolean): String {
+        val tree = if (shared) mirror.selectedTree() else null
+        val base = if (!shared) "/root/jiuli"
+            else if (tree?.authority == "com.android.externalstorage.documents" &&
+                DocumentsContract.getTreeDocumentId(tree).startsWith("primary:")) {
+                val directory = DocumentsContract.getTreeDocumentId(tree).substringAfter(':').trim('/')
+                listOf("/storage/emulated/0", directory, "JiuLi").filter { it.isNotBlank() }.joinToString("/")
+            } else mirror.location() ?: "共享目录"
+        return (listOf(base) + path).joinToString("/")
     }
 
     suspend fun read(path: List<String>, shared: Boolean): EditableDocument = withContext(Dispatchers.IO) {

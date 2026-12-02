@@ -1,9 +1,11 @@
-import { basicSetup } from "codemirror";
-import { indentUnit } from "@codemirror/language";
+import { bracketMatching, defaultHighlightStyle, foldGutter, foldKeymap, indentOnInput, indentUnit, syntaxHighlighting } from "@codemirror/language";
 import { EditorState, Compartment } from "@codemirror/state";
-import { EditorView, keymap } from "@codemirror/view";
-import { undo, redo, selectAll, indentWithTab } from "@codemirror/commands";
-import { openSearchPanel, search } from "@codemirror/search";
+import { EditorView, GutterMarker, crosshairCursor, drawSelection, dropCursor, gutter, highlightActiveLine,
+  highlightActiveLineGutter, highlightSpecialChars, keymap, rectangularSelection } from "@codemirror/view";
+import { defaultKeymap, history, historyKeymap, undo, redo, selectAll, indentWithTab } from "@codemirror/commands";
+import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from "@codemirror/search";
+import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from "@codemirror/autocomplete";
+import { lintKeymap } from "@codemirror/lint";
 import { javascript } from "@codemirror/lang-javascript";
 import { json } from "@codemirror/lang-json";
 import { yaml } from "@codemirror/lang-yaml";
@@ -29,6 +31,7 @@ const initial = JSON.parse(JiuLi.initial());
 const extension = initial.name.split(".").pop().toLowerCase();
 const theme = new Compartment();
 const font = new Compartment();
+const linePalette = new Compartment();
 let fontSize = initial.fontSize || 14;
 const fontStyle = () => EditorView.theme({ "&": { fontSize: `${fontSize}px` } });
 installSearchStyles(initial.dark, initial.accent);
@@ -43,12 +46,43 @@ const language =
   extension === "sql" ? sql() :
   extension === "py" ? python() : [];
 
+class LineNumber extends GutterMarker {
+  constructor(number) { super(); this.number = number; }
+  eq(other) { return this.number === other.number; }
+  toDOM() {
+    const label = document.createElement("span");
+    label.className = `jiuli-line-${(this.number - 1) % 6}`;
+    label.textContent = this.number;
+    return label;
+  }
+}
+const gutterSpacer = (view) => new LineNumber(Number("9".repeat(String(view.state.doc.lines).length)));
+const numberGutter = gutter({
+  class: "cm-lineNumbers",
+  lineMarker: (view, line) => new LineNumber(view.state.doc.lineAt(line.from).number),
+  initialSpacer: gutterSpacer,
+  updateSpacer: (_, update) => gutterSpacer(update.view),
+});
+const lineColors = (palette) => EditorView.theme(Object.fromEntries(
+  Array.from({ length: 6 }, (_, index) => {
+    const color = palette.length ? palette[index % palette.length] : "";
+    return [`.cm-lineNumbers .jiuli-line-${index}`, { color: /^#[\da-f]{6}$/i.test(color) ? color : "inherit" }];
+  })
+));
+const editorSetup = [
+  numberGutter, highlightActiveLineGutter(), highlightSpecialChars(), history(), foldGutter(), drawSelection(),
+  dropCursor(), EditorState.allowMultipleSelections.of(true), indentOnInput(),
+  syntaxHighlighting(defaultHighlightStyle, { fallback: true }), bracketMatching(), closeBrackets(), autocompletion(),
+  rectangularSelection(), crosshairCursor(), highlightActiveLine(), highlightSelectionMatches(),
+  keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap,
+    ...foldKeymap, ...completionKeymap, ...lintKeymap, indentWithTab]),
+];
 let notifyTimer;
 const view = new EditorView({
   state: EditorState.create({
     doc: initial.text,
     extensions: [
-      basicSetup, language, keymap.of([indentWithTab]),
+      editorSetup, language, linePalette.of(lineColors(initial.lineColors || [])),
       search({ top: true, createPanel: chineseSearchPanel }),
       EditorState.phrases.of({ "Find": "查找", "Replace": "替换", "next": "下一个", "previous": "上一个",
         "all": "全选匹配", "match case": "区分大小写", "regexp": "正则", "by word": "全词",
@@ -87,6 +121,7 @@ window.JiuLiEditor = {
   getText: () => view.state.doc.toString(),
   replaceText: (text) => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } }),
   markSaved: () => JiuLi.saved(),
+  setLineColors: (palette) => view.dispatch({ effects: linePalette.reconfigure(lineColors(palette)) }),
   setTheme: (dark) => {
     view.dispatch({ effects: theme.reconfigure(dark ? oneDark : []) });
     installSearchStyles(dark, initial.accent);

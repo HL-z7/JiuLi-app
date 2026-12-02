@@ -6,7 +6,8 @@ import java.util.zip.ZipInputStream
 
 object SafeZip {
     /** Symlink ZIP entries are extracted as ordinary bytes, never followed or created as links. */
-    fun extract(archive: File, destination: File, checkCancelled: () -> Unit = {}) {
+    fun extract(archive: File, destination: File, maxEntries: Int = 100_000,
+                maxBytes: Long = 3L * 1024 * 1024 * 1024, maxDepth: Int = 128, checkCancelled: () -> Unit = {}) {
         require(!destination.exists() || destination.list().isNullOrEmpty()) { "解包暂存目录必须为空" }
         check(destination.mkdirs() || destination.isDirectory)
         val root = destination.canonicalFile.toPath()
@@ -16,7 +17,7 @@ object SafeZip {
             while (true) {
                 checkCancelled()
                 val entry = zip.nextEntry ?: break
-                require(++count <= 100_000) { "ZIP 文件数量超过限制" }
+                require(++count <= maxEntries) { "ZIP 文件数量超过限制" }
                 val name = entry.name
                 require(name.isNotBlank() && !name.startsWith('/') && !name.contains('\\') &&
                     !name.contains('\u0000') && !name.contains(':') && name.split('/').none { it == ".." }) { "ZIP 包含越界路径" }
@@ -26,6 +27,7 @@ object SafeZip {
                     require(entry.isDirectory) { "ZIP 根条目类型无效" }
                     continue
                 }
+                require(root.relativize(path).nameCount <= maxDepth) { "ZIP 目录层级超过限制" }
                 var parent = root
                 for (part in root.relativize(path.parent ?: root)) {
                     parent = parent.resolve(part)
@@ -43,7 +45,7 @@ object SafeZip {
                             val read = zip.read(buffer)
                             if (read < 0) break
                             fileBytes += read; total += read
-                            require(fileBytes <= 512L * 1024 * 1024 && total <= 3L * 1024 * 1024 * 1024) { "ZIP 解包大小超过限制" }
+                            require(fileBytes <= 512L * 1024 * 1024 && total <= maxBytes) { "ZIP 解包大小超过限制" }
                             output.write(buffer, 0, read)
                         }
                     }

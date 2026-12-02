@@ -10,12 +10,14 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.FileVisitResult
 import java.nio.file.Path
 import java.nio.file.attribute.BasicFileAttributes
 import java.util.UUID
+import java.util.zip.ZipFile
 
 data class RecycledFile(val id: String, val path: List<String>, val shared: Boolean, val removedAt: Long, val tree: String,
     val storedName: String = id)
@@ -126,7 +128,23 @@ class RuntimeFileManager(context: Context) {
             if (shared) {
                 val target = document(destination)
                 check(child(target, path.last()) == null) { "目标同名条目已存在" }
-                check(DocumentsContract.copyDocument(resolver, document(path), target) != null) { "提供方不支持复制，原条目保留" }
+                val job = currentCoroutineContext()
+                val budget = FileTransferBudget { job.ensureActive() }
+                suspend fun transfer(source: List<String>, item: WorkspaceFile, parent: Uri) {
+                    budget.entry(source)
+                    val uri = createShared(parent, item.name, item.mime)
+                    try {
+                        if (item.isDirectory) files.list(source, true).forEach { transfer(source + it.name, it, uri) }
+                        else openArchiveSource(source, item, true).use { input ->
+                            (resolver.openOutputStream(uri, "w") ?: error("无法写入共享文件")).use { budget.copy(input, it) }
+                        }
+                    } catch (failure: Throwable) {
+                        discardShared(uri, failure)
+                        throw failure
+                    }
+                }
+                val item = files.entry(path, true)
+                transfer(path, item, target)
             } else {
                 val source = files.resolve(path); val target = files.resolve(next)
                 check(source.exists() && target.parentFile?.isDirectory == true && !target.exists()) { "源不存在或目标同名条目已存在" }
@@ -157,6 +175,129 @@ class RuntimeFileManager(context: Context) {
             markLocal(next, shared)
         }
     }
+    suspend fun delete(path: List<String>, shared: Boolean) = withContext(Dispatchers.IO) {
+        mutablePath(path, shared)
+        runtime.withStoppedFiles {
+            if (shared) check(DocumentsContract.deleteDocument(resolver, document(path))) { "提供方未能删除条目" }
+            else {
+                val local = files.resolve(path)
+                check(local.exists()) { "文件已移动或删除" }
+                deleteLocal(local)
+            }
+            removals(path, true)
+        }
+    }
+
+    suspend fun compress(paths: List<List<String>>, parent: List<String>, name: String, shared: Boolean) = withContext(Dispatchers.IO) {
+        require(paths.isNotEmpty()) { "请先选择文件" }
+        val target = parent + if (name.endsWith(".zip", true)) name else "$name.zip"
+        mutablePath(target, shared)
+        require(paths.none { target.take(it.size) == it }) { "不能在待压缩的目录内部创建压缩包" }
+        runtime.withStoppedFiles {
+            val job = currentCoroutineContext()
+            withArchiveStaging { temporary ->
+                val zip = File(temporary, "archive.zip")
+                writeFileArchive(zip, paths, { files.entry(it, shared) }, { files.list(it, shared) },
+                    { item -> resolver.openInputStream(item.uri) ?: error("无法读取 ${item.name}") },
+                    { job.ensureActive() })
+                job.ensureActive()
+                publishArchiveResult(zip, target, shared, "application/zip")
+            }
+            removals(target, false)
+            markLocal(target, shared)
+        }
+    }
+
+    suspend fun extract(path: List<String>, name: String, shared: Boolean) = withContext(Dispatchers.IO) {
+        mutablePath(path, shared)
+        require(path.last().endsWith(".zip", true)) { "目前支持 ZIP 格式" }
+        val target = path.dropLast(1) + name
+        mutablePath(target, shared)
+        runtime.withStoppedFiles {
+            val job = currentCoroutineContext()
+            withArchiveStaging { temporary ->
+                val archive = if (!shared) files.resolve(path) else File(temporary, "input.zip").also { input ->
+                    openArchiveSource(path, files.entry(path, true), true).use { source ->
+                        input.outputStream().use { FileTransferBudget { job.ensureActive() }.copy(source, it) }
+                    }
+                }
+                require(archive.isFile && archive.length() <= FILE_TRANSFER_LIMIT) { "ZIP 不可读或超过 512 MiB" }
+                ZipFile(archive).use { require(it.size() <= 20_000) { "ZIP 文件数量超过限制" } }
+                val unpacked = File(temporary, "unpacked")
+                SafeZip.extract(archive, unpacked, maxEntries = 20_000, maxBytes = FILE_TRANSFER_LIMIT,
+                    maxDepth = 64 - target.size) { job.ensureActive() }
+                job.ensureActive()
+                publishArchiveResult(unpacked, target, shared, DocumentsContract.Document.MIME_TYPE_DIR)
+            }
+            removals(target, false)
+            markLocal(target, shared)
+        }
+    }
+
+    private fun openArchiveSource(path: List<String>, item: WorkspaceFile, shared: Boolean): InputStream =
+        if (shared) resolver.openInputStream(item.uri) ?: error("无法读取 ${item.name}") else files.resolve(path).inputStream()
+
+    private suspend fun withArchiveStaging(block: suspend (File) -> Unit) {
+        val parent = if (app.cacheDir.isDirectory) app.cacheDir else error("暂存目录不可用")
+        val staging = Files.createTempDirectory(parent.toPath(), "file-archive-").toFile()
+        try { block(staging) } finally { staging.deleteRecursively() }
+    }
+
+    private suspend fun publishArchiveResult(source: File, path: List<String>, shared: Boolean, mime: String) {
+        if (!shared) {
+            val target = files.resolve(path)
+            check(target.parentFile?.isDirectory == true && !target.exists()) { "父目录不存在或同名条目已存在" }
+            Files.move(source.toPath(), target.toPath())
+            return
+        }
+        val job = currentCoroutineContext()
+        val budget = FileTransferBudget { job.ensureActive() }
+        fun publish(local: File, parent: Uri, name: String, part: List<String>, type: String) {
+            budget.entry(part)
+            val uri = createShared(parent, name, type)
+            try {
+                if (local.isDirectory) {
+                    val items = local.listFiles() ?: error("无法读取解压内容")
+                    for (item in items) {
+                        val childMime = if (item.isDirectory) DocumentsContract.Document.MIME_TYPE_DIR else fileMime(item.name)
+                        publish(item, uri, item.name, part + item.name, childMime)
+                    }
+                } else local.inputStream().use { input ->
+                    (resolver.openOutputStream(uri, "w") ?: error("无法写入共享文件")).use { budget.copy(input, it) }
+                }
+            } catch (failure: Throwable) {
+                discardShared(uri, failure)
+                throw failure
+            }
+        }
+        publish(source, document(path.dropLast(1)), path.last(), path, mime)
+    }
+
+    private fun createShared(parent: Uri, name: String, mime: String): Uri {
+        check(child(parent, name) == null) { "目标已存在：$name" }
+        val uri = DocumentsContract.createDocument(resolver, parent, mime, name) ?: error("提供方无法创建：$name")
+        try {
+            // Some providers silently change the requested name for a particular MIME type.
+            val actual = resolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else null }
+            check(actual == name) { "提供方无法保留原名称：$name" }
+            return uri
+        } catch (failure: Throwable) {
+            discardShared(uri, failure)
+            throw failure
+        }
+    }
+
+    private fun discardShared(uri: Uri, failure: Throwable) {
+        val deleted = runCatching { DocumentsContract.deleteDocument(resolver, uri) }.getOrDefault(false)
+        if (!deleted && failure !is kotlinx.coroutines.CancellationException) {
+            error("${failure.message ?: "操作失败"}；提供方未清理不完整的目标，请检查目标目录")
+        }
+    }
+
+    private fun fileMime(name: String): String = android.webkit.MimeTypeMap.getSingleton()
+        .getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream"
+
     suspend fun recycle(path: List<String>, shared: Boolean) = withContext(Dispatchers.IO) {
         mutablePath(path, shared)
         runtime.withStoppedFiles {

@@ -32,6 +32,19 @@ class FileManagerChecks(private val owner: Instrumentation) {
             check(repository.read(anchor + listOf("destination", "renamed", "value.txt"), false).text == "独立文件管理验证")
             manager.move(anchor + listOf("destination", "renamed", "value.txt"), anchor + "destination", false)
             check(repository.read(anchor + listOf("destination", "value.txt"), false).text == "独立文件管理验证")
+            manager.create(anchor + "renamed", "empty", false, true)
+            val compressed = listOf(anchor + "renamed", anchor + listOf("destination", "value.txt"))
+            manager.compress(compressed, anchor, "backup", false)
+            check(runCatching { manager.compress(compressed, anchor, "backup", false) }.isFailure)
+            val archive = anchor + "backup.zip"
+            manager.extract(archive, "unpacked", false)
+            check(repository.read(anchor + listOf("unpacked", "renamed", "value.txt"), false).text == "独立文件管理验证")
+            check(repository.read(anchor + listOf("unpacked", "destination", "value.txt"), false).text == "独立文件管理验证")
+            check(repository.resolve(anchor + listOf("unpacked", "renamed", "empty")).isDirectory)
+            check(runCatching { manager.extract(archive, "unpacked", false) }.isFailure)
+            manager.delete(anchor + "unpacked", false)
+            check(!repository.resolve(anchor + "unpacked").exists() &&
+                manager.recycled().none { it.path == anchor + "unpacked" })
             manager.recycle(anchor + "renamed", false)
             val recycled = manager.recycled().single { it.path == anchor + "renamed" }
             check(!repository.resolve(anchor + "renamed").exists())
@@ -41,6 +54,7 @@ class FileManagerChecks(private val owner: Instrumentation) {
             manager.purge(manager.recycled().single { it.path == anchor + listOf("destination", "value.txt") })
             check(manager.recycled().none { it.path == anchor + listOf("destination", "value.txt") })
             check(runCatching { manager.recycle(listOf("plugins"), false) }.isFailure) { "固定根目录必须受保护" }
+            check(runCatching { manager.delete(listOf("data"), false) }.isFailure)
             check(runCatching { manager.rename(anchor + "renamed", "../escape", false) }.isFailure)
             val outside = File(context.filesDir, "file-manager-outside-${UUID.randomUUID()}").apply { writeText("outside") }
             val link = repository.resolve(anchor + listOf("renamed", "link"))

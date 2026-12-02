@@ -251,14 +251,15 @@ private fun ReleaseDownloads(release: SourceRelease, state: AppUpdateState, savi
             Text("下载 ${asset.name} · ${formatBytes(asset.size)}")
         }
     }
-    if (release.notes.isNotBlank()) {
-        var expanded by rememberSaveable(release.tag) { mutableStateOf(false) }
-        TextButton({ expanded = !expanded }) {
-            Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null)
-            Spacer(Modifier.width(8.dp)); Text("发行说明")
-        }
-        androidx.compose.animation.AnimatedVisibility(expanded, enter = expandingPanelEnter(), exit = expandingPanelExit()) {
-            Column { MarkdownDocument(release.notes.take(8_000)) }
+    var expanded by rememberSaveable(release.tag) { mutableStateOf(false) }
+    TextButton({ expanded = true }) {
+        Icon(Icons.Rounded.Description, null)
+        Spacer(Modifier.width(8.dp)); Text("发行说明")
+    }
+    if (expanded) {
+        ManagementDocument("${release.tag} 发行说明", { expanded = false }) {
+            if (release.notes.isBlank()) Text("发布者没有为此版本填写说明。")
+            else MarkdownDocument(release.notes)
         }
     }
 }

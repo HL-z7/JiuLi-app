@@ -1,6 +1,8 @@
 package com.hlz7.jiuli.ui
 
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -10,47 +12,84 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hlz7.jiuli.runtime.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-internal data class FileOperation(val kind: String, val path: List<String>)
+internal data class FileOperation(
+    val kind: String,
+    val path: List<String>,
+    val targets: List<List<String>> = listOf(path),
+)
 
 @Composable
 internal fun FileOperationDialog(operation: FileOperation, shared: Boolean, manager: RuntimeFileManager,
-    repository: RuntimeFiles, changed: () -> Unit, dismiss: () -> Unit) {
-    var name by remember { mutableStateOf(if (operation.kind == "rename") operation.path.last() else "") }
-    var destination by remember { mutableStateOf<List<String>>(emptyList()) }
-    var directories by remember { mutableStateOf<List<WorkspaceFile>>(emptyList()) }
+    repository: RuntimeFiles, changed: (List<List<String>>) -> Unit, dismiss: () -> Unit) {
+    val kind = operation.kind
+    var remaining by remember { mutableStateOf(operation.targets) }
+    var name by remember {
+        mutableStateOf(when (kind) {
+            "rename" -> operation.path.last()
+            "unzip" -> operation.path.last().dropLast(4).ifBlank { "解压文件" }
+            "zip" -> (operation.targets.singleOrNull()?.last() ?: "选中文件") + ".zip"
+            else -> ""
+        })
+    }
+    var destination by remember { mutableStateOf(if (kind == "zip") operation.path else emptyList()) }
+    var directories by remember(destination) { mutableStateOf<List<WorkspaceFile>?>(null) }
+    var folderError by remember(destination) { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val choosing = operation.kind in setOf("move", "copy")
+    val choosing = kind in setOf("move", "copy", "zip")
+    val hasName = kind in setOf("folder", "file", "rename", "zip", "unzip")
+    val validDestination = !choosing || (directories != null && (!shared || destination.isNotEmpty()) &&
+        remaining.none { target -> destination.size >= target.size && destination.take(target.size) == target } &&
+        (kind != "move" || remaining.none { it.dropLast(1) == destination }))
     LaunchedEffect(destination, choosing) {
         if (choosing) try { directories = repository.list(destination, shared).filter { it.isDirectory } }
         catch (cancelled: CancellationException) { throw cancelled }
-        catch (failure: Exception) { error = failure.message; directories = emptyList() }
+        catch (failure: Exception) { folderError = failure.message ?: "无法读取目标目录" }
     }
-    val title = when (operation.kind) { "rename" -> "重命名"; "move" -> "移动到"; "copy" -> "复制到"; "folder" -> "新建文件夹"; "file" -> "新建文件"; else -> "移到回收站" }
+    val title = when (kind) {
+        "rename" -> "重命名"; "move" -> "移动到"; "copy" -> "复制到"; "folder" -> "新建文件夹"; "file" -> "新建文件"
+        "zip" -> "压缩为 ZIP"; "unzip" -> "解压 ZIP"; "delete" -> "永久删除"; else -> "移到回收站"
+    }
     AlertDialog(onDismissRequest = { if (!busy) dismiss() }, title = { Text(title) }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(operation.path.joinToString("/").ifBlank { "JiuLi" }, style = MaterialTheme.typography.bodySmall)
-            Text(if (shared) "操作所选共享副本" else "操作本机运行文件", style = MaterialTheme.typography.labelSmall)
-            if (operation.kind == "trash") Text("原条目会移到回收站，可在文件回收站恢复。框架和交互终端必须停止。同步不会从另一侧旧副本自动复活此路径；另一侧旧副本仍可手动查看。")
-            else if (!choosing) OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("名称") }, singleLine = true)
-            else {
+            val source = remaining.singleOrNull()
+            Text(if (source != null) repository.displayPath(source, shared) else "${remaining.size} 项",
+                style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (kind == "trash") Text("可在文件回收站恢复。操作仅作用于当前副本，同步不会用另一侧旧文件自动恢复这些路径。")
+            if (kind == "delete") Text("当前副本的所选条目会直接删除，无法从回收站恢复。", color = MaterialTheme.colorScheme.error)
+            if (kind == "unzip") Text("解压到压缩包所在目录的新文件夹，已有文件不会被覆盖。")
+            if (hasName) OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("名称") }, singleLine = true, enabled = !busy)
+            if (choosing) {
                 Row(Modifier.horizontalScroll(rememberScrollState())) {
-                    TextButton({ destination = emptyList() }) { Text("JiuLi") }
-                    destination.forEachIndexed { index, segment -> TextButton({ destination = destination.take(index + 1) }) { Text(segment) } }
-                }
-                LazyColumn(Modifier.heightIn(max = 280.dp)) {
-                    items(directories, key = { it.name }) { item ->
-                        TextButton({ destination = destination + item.name }) { Icon(Icons.Rounded.FolderOpen, null); Text("  ${item.name}") }
+                    TextButton({ destination = emptyList(); error = null }, enabled = !busy) { Text("JiuLi") }
+                    destination.forEachIndexed { index, segment ->
+                        TextButton({ destination = destination.take(index + 1); error = null }, enabled = !busy) { Text(segment) }
                     }
-                    if (directories.isEmpty()) item { Text("此目录没有子文件夹，可选为目标", style = MaterialTheme.typography.bodySmall) }
                 }
+                LazyColumn(Modifier.heightIn(max = 190.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    items(directories.orEmpty(), key = { it.name }) { item ->
+                        val next = destination + item.name
+                        val selectable = remaining.none { next.size >= it.size && next.take(it.size) == it }
+                        Surface(shape = RoundedCornerShape(12.dp), border = surfaceOutline()) {
+                            ListItem(headlineContent = { Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                leadingContent = { Icon(Icons.Rounded.FolderOpen, null) },
+                                trailingContent = { Icon(Icons.Rounded.ChevronRight, null) },
+                                modifier = Modifier.clickable(enabled = !busy && selectable) { destination = next; error = null })
+                        }
+                    }
+                    if (directories?.isEmpty() == true) item {
+                        Text("没有子文件夹", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                if (shared && destination.isEmpty()) Text("请进入 config、data 或 plugins 后选定目标。", style = MaterialTheme.typography.bodySmall)
+                folderError?.let { ErrorNotice(it) }
             }
             error?.let { ErrorNotice(it) }
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -59,20 +98,37 @@ internal fun FileOperationDialog(operation: FileOperation, shared: Boolean, mana
         TextButton({
             scope.launch {
                 busy = true; error = null
+                val completed = mutableListOf<List<String>>()
                 try {
-                    when (operation.kind) {
-                        "folder", "file" -> manager.create(operation.path, name.trim(), shared, operation.kind == "folder")
+                    when (kind) {
+                        "folder", "file" -> manager.create(operation.path, name.trim(), shared, kind == "folder")
                         "rename" -> manager.rename(operation.path, name.trim(), shared)
-                        "move" -> manager.move(operation.path, destination, shared)
-                        "copy" -> manager.copy(operation.path, destination, shared)
-                        else -> manager.recycle(operation.path, shared)
+                        "zip" -> manager.compress(remaining, destination, name.trim(), shared)
+                        "unzip" -> manager.extract(operation.path, name.trim(), shared)
+                        else -> for (path in remaining) {
+                            when (kind) {
+                                "move" -> manager.move(path, destination, shared)
+                                "copy" -> manager.copy(path, destination, shared)
+                                "delete" -> manager.delete(path, shared)
+                                else -> manager.recycle(path, shared)
+                            }
+                            completed += path
+                        }
                     }
-                    changed(); dismiss()
+                    changed(remaining); dismiss()
                 } catch (cancelled: CancellationException) { throw cancelled }
-                catch (failure: Exception) { error = failure.message }
+                catch (failure: Exception) {
+                    if (completed.isNotEmpty()) {
+                        remaining = remaining - completed.toSet()
+                        changed(completed)
+                    }
+                    error = (if (completed.isEmpty()) "" else "已完成 ${completed.size} 项。") + (failure.message ?: "文件操作失败")
+                }
                 finally { busy = false }
             }
-        }, enabled = !busy && (choosing || operation.kind == "trash" || name.isNotBlank())) { Text(if (choosing) "选择当前目录" else "确认") }
+        }, enabled = !busy && validDestination && (!hasName || name.isNotBlank())) {
+            Text(when (kind) { "delete" -> "永久删除"; "move", "copy" -> "选择当前目录"; "zip" -> "开始压缩"; "unzip" -> "开始解压"; else -> "确认" })
+        }
     }, dismissButton = { TextButton(dismiss, enabled = !busy) { Text("取消") } })
 }
 

@@ -7,6 +7,8 @@
   },
   "dependencies": {
     "codemirror": "6.0.2",
+    "@codemirror/autocomplete": "6.20.4",
+    "@codemirror/lint": "6.9.8",
     "@codemirror/state": "6.7.6",
     "@codemirror/view": "6.44.2",
     "@codemirror/search": "6.7.3",
