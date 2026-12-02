@@ -5,10 +5,7 @@ import android.content.Intent
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
-import android.os.Build
 import android.os.CancellationSignal
-import android.os.Handler
-import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
@@ -107,30 +104,8 @@ class RuntimeDocumentsProvider : DocumentsProvider() {
     private fun openForWrite(documentId: String, parts: List<String>, mode: String,
                              signal: CancellationSignal?): ParcelFileDescriptor {
         if (mode !in setOf("w", "wt", "wa", "rw", "rwt")) throw FileNotFoundException("不支持的写入方式")
-        return try {
-            RuntimeManager.get(app).openExternalFileForWrite(parts) { release ->
-                decode(documentId)
-                openPath(parts).use { pinned ->
-                    signal?.throwIfCanceled()
-                    val stat = pinned.stat()
-                    if (!OsConstants.S_ISREG(stat.st_mode) || stat.st_nlink != 1L) throw FileNotFoundException("只能写入普通文件")
-                    val pinnedFile = File(pathOf(pinned))
-                    RuntimeFiles(app).apply {
-                        backupExternalEdit(parts, pinnedFile, stat.st_size)
-                        queueLocalEdit(parts)
-                    }
-                    signal?.throwIfCanceled()
-                    // Open the pinned inode with a close callback, not the caller-supplied path.
-                    // Its lifetime blocks framework startup and synchronization until the client closes it.
-                    val flags = ParcelFileDescriptor.parseMode(mode) and ParcelFileDescriptor.MODE_CREATE.inv()
-                    ParcelFileDescriptor.open(pinnedFile, flags, Handler(Looper.getMainLooper())) {
-                        release()
-                        app.contentResolver.notifyChange(DocumentsContract.buildDocumentUri(access.authority, documentId), null)
-                    }
-                }
-            }
-        } catch (blocked: IllegalStateException) {
-            throw FileNotFoundException(blocked.message ?: "暂时无法保存此文件")
+        return ExternalRuntimeFileEdit.open(app, parts, mode, signal, validate = { decode(documentId) }) {
+            app.contentResolver.notifyChange(DocumentsContract.buildDocumentUri(access.authority, documentId), null)
         }
     }
 
@@ -143,48 +118,10 @@ class RuntimeDocumentsProvider : DocumentsProvider() {
         return parts
     }
 
-    /** Anchor each lookup to an already opened parent. O_NOFOLLOW also rejects a
-     * link introduced after listing, unlike a separate canonical-path check. */
-    private fun openPath(parts: List<String>, directory: Boolean = false): ParcelFileDescriptor {
-        val relative = listOf("jiuli-runtime", "ubuntu", "root", "jiuli") + parts
-        var current = openAt(app.filesDir.absolutePath, directory = true)
-        try {
-            for ((index, name) in relative.withIndex()) {
-                val next = openAt("${pathOf(current)}/$name", directory || index < relative.lastIndex)
-                val previous = current
-                current = next
-                previous.close()
-            }
-            return current
-        } catch (failure: Exception) {
-            current.close()
-            throw failure
-        }
-    }
-
-    private fun openAt(path: String, directory: Boolean): ParcelFileDescriptor = try {
-        val flags = OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK
-        // Android 8.0 supports the open(2) flag but does not expose it in OsConstants.
-        // This is the asm-generic O_CLOEXEC bit on arm64 and x86_64.
-        val closeOnExec = if (Build.VERSION.SDK_INT >= 27) OsConstants.O_CLOEXEC else 0x80000
-        if (!visibleType(Os.lstat(path))) throw FileNotFoundException("不支持的文件类型")
-        val raw = Os.open(path, flags or closeOnExec, 0)
-        try {
-            val info = Os.fstat(raw)
-            if (!visibleType(info) || (directory && !OsConstants.S_ISDIR(info.st_mode))) {
-                throw FileNotFoundException("文件或目录已变化")
-            }
-            ParcelFileDescriptor.dup(raw)
-        } finally { Os.close(raw) }
-    } catch (_: ErrnoException) {
-        throw FileNotFoundException("文件不可用")
-    }
-
-    private fun pathOf(fd: ParcelFileDescriptor) = "/proc/self/fd/${fd.fd}"
-    private fun ParcelFileDescriptor.stat(): StructStat = try { Os.fstat(fileDescriptor) }
-    catch (_: ErrnoException) { throw FileNotFoundException("文件不可用") }
-    private fun visibleType(info: StructStat) = OsConstants.S_ISDIR(info.st_mode) ||
-        (OsConstants.S_ISREG(info.st_mode) && info.st_nlink == 1L)
+    private fun openPath(parts: List<String>, directory: Boolean = false) = RuntimePathAccess.open(app, parts, directory)
+    private fun pathOf(fd: ParcelFileDescriptor) = RuntimePathAccess.path(fd)
+    private fun ParcelFileDescriptor.stat() = RuntimePathAccess.stat(this)
+    private fun visibleType(info: StructStat) = RuntimePathAccess.visibleType(info)
 
     private fun MatrixCursor.addDocument(id: String, name: String, info: StructStat?) {
         val folder = info == null || OsConstants.S_ISDIR(info.st_mode)
@@ -209,8 +146,8 @@ class RuntimeDocumentsProvider : DocumentsProvider() {
         private val DOCUMENT_COLUMNS = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
             Document.COLUMN_MIME_TYPE, Document.COLUMN_FLAGS, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED)
 
-        private fun visibleName(name: String): Boolean = WorkspaceMirror.isSafeName(name) &&
-            name.none(Char::isISOControl) && name !in SKIPPED_NAMES && !name.startsWith(".jiuli-editor-")
+        private fun visibleName(name: String): Boolean = RuntimePathAccess.safeName(name) &&
+            name !in SKIPPED_NAMES && !name.startsWith(RuntimeFileEdit.STAGING_PREFIX)
     }
 }
 

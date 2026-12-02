@@ -88,15 +88,30 @@ class RuntimeManager private constructor(context: Context) {
     internal fun <T> openExternalFileForWrite(path: List<String>, open: (release: () -> Unit) -> T): T {
         check(operations.tryLock()) { "框架正在执行操作，请稍后再保存" }
         try {
-            val terminal = InteractiveTerminal.get(app).state.value
-            check(bot == null && !mutable.value.busy && !terminal.running && !terminal.closing) {
-                "请先停止框架和交互终端，再保存文件"
-            }
+            checkEditableFile(path)
             synchronized(externalFiles) { check(externalFiles.add(path)) { "此文件已被外部编辑器打开写入" } }
             val release: () -> Unit = { synchronized(externalFiles) { externalFiles.remove(path) } }
             return try { open(release) } catch (failure: Throwable) { release(); throw failure }
         } finally { operations.unlock() }
     }
+
+    private fun checkEditableFile(path: List<String>) {
+        check(!mutable.value.busy) { "环境正在维护或同步，请稍后再保存" }
+        val name = path.lastOrNull().orEmpty().lowercase()
+        val database = listOf(".db", ".sqlite", ".sqlite3", ".sq3", ".rdb", ".aof", "-wal", "-shm", "-journal")
+        check(bot == null || database.none(name::endsWith)) { "数据库正在使用，请通过数据库工具修改，或停止框架后编辑文件" }
+    }
+
+    internal suspend fun <T> withEditableFile(path: List<String>, external: Boolean = false, block: suspend () -> T): T =
+        operations.withLock {
+            checkEditableFile(path)
+            if (!external) synchronized(externalFiles) {
+                check(path !in externalFiles) { "此文件正由外部编辑器保存" }
+            }
+            block()
+        }
+
+    internal fun reportFileEdit(message: String) { log(message) }
     private val http = OkHttpClient.Builder().followRedirects(true).followSslRedirects(false)
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(25, TimeUnit.SECONDS)
         .callTimeout(15, TimeUnit.MINUTES).build()

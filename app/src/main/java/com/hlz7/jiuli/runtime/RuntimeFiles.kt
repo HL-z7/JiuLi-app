@@ -7,7 +7,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 
 data class EditableDocument(val text: String, val revision: String)
@@ -35,7 +34,8 @@ class RuntimeFiles(context: Context) {
         val directory = resolve(path)
         if (!directory.exists() && path.isEmpty()) return@withContext emptyList()
         require(directory.isDirectory) { "目录不存在" }
-        directory.listFiles().orEmpty().filterNot { Files.isSymbolicLink(it.toPath()) }.take(20_000).map {
+        directory.listFiles().orEmpty().filterNot { Files.isSymbolicLink(it.toPath()) ||
+            it.name.startsWith(RuntimeFileEdit.STAGING_PREFIX) }.take(20_000).map {
             WorkspaceFile(it.name, it.isDirectory, if (it.isDirectory) -1 else it.length(), it.lastModified(),
                 if (it.isDirectory) android.net.Uri.EMPTY else FileProvider.getUriForFile(app, "${app.packageName}.files", it), "application/octet-stream")
         }.sortedWith(compareByDescending<WorkspaceFile> { it.isDirectory }.thenBy { it.name.lowercase() })
@@ -67,23 +67,18 @@ class RuntimeFiles(context: Context) {
     }
 
     suspend fun write(path: List<String>, shared: Boolean, value: String, expected: String): EditableDocument = withContext(Dispatchers.IO) {
-        runtime.withStoppedFiles {
-        require(value.toByteArray().size <= MAX_EDITOR_BYTES) { "文件超过 2 MiB" }
-        if (shared) mirror.writeText(path, value, expected) else {
-            val file = resolve(path)
-            val previous = read(path, false)
-            check(previous.revision == expected) { "文件已被修改，请重新打开后编辑" }
-            val backups = File(app.filesDir, "file-backups/${hash(path.joinToString("/"))}").apply { mkdirs() }
-            file.copyTo(File(backups, "${System.currentTimeMillis()}.bak"))
-            val staging = File.createTempFile(".jiuli-editor-", ".tmp", file.parentFile)
-            try {
-                staging.writeText(value)
-                Files.move(staging.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-            } finally { staging.delete() }
-            backups.listFiles().orEmpty().sortedByDescending { it.name }.drop(5).forEach { it.delete() }
-            queueLocalEdit(path)
-        }
-        EditableDocument(value, hash(value))
+        runtime.withEditableFile(path) {
+            val bytes = value.toByteArray()
+            require(bytes.size <= MAX_EDITOR_BYTES) { "文件超过 2 MiB" }
+            if (shared) mirror.writeText(path, value, expected) else {
+                RuntimeFileEdit.prepare(app, path, MAX_EDITOR_BYTES.toLong()).use { edit ->
+                    val previous = WorkspaceMirror.decodeTextPreview(edit.draft.readBytes(), MAX_EDITOR_BYTES)
+                    check(hash(previous) == expected) { "原文件已被修改，当前内容仍保留在编辑器，请核对后再保存" }
+                    edit.draft.writeBytes(bytes)
+                    edit.commit(this@RuntimeFiles)
+                }
+            }
+            EditableDocument(value, hash(value))
         }
     }
 

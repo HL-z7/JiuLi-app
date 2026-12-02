@@ -18,6 +18,21 @@ class VersionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             release.version('versionName = "not-a-version"')
 
+    def test_release_body_contains_chinese_changes_without_pull_requests(self):
+        history = ("feat: 内部描述\x1fRelease-Note: 框架运行时可以保存普通文件。\n"
+                   "Release-Note: 保存冲突时保留修改稿。\n\x1e\n"
+                   "fix(editor): 修正字号恢复\x1f\x1e\n"
+                   "chore: 发布 v0.13.9\x1fRelease-Source: earlier\x1e")
+        with patch.object(release, "git", side_effect=["v0.13.10\nv0.13.8\nv0.13.9", history]) as git:
+            body = release.release_body("head", "v0.13.10", "abc")
+        self.assertIn("## 更新内容", body)
+        self.assertIn("- 框架运行时可以保存普通文件。", body)
+        self.assertIn("- 保存冲突时保留修改稿。", body)
+        self.assertIn("- 修复：修正字号恢复", body)
+        self.assertNotIn("chore:", body)
+        self.assertIn("v0.13.9...v0.13.10", body)
+        self.assertEqual(git.call_args.args[-1], "v0.13.9..head")
+
 
 class ReleaseSafetyTests(unittest.TestCase):
     def setUp(self):

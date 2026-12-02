@@ -19,6 +19,7 @@ class MessageHistoryStoreInstrumentation : Instrumentation() {
     private var console = false
     private var interaction = false
     private var runtimeDocuments = false
+    private var liveFiles = false
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         features = arguments?.getString("features") == "true"
@@ -28,15 +29,18 @@ class MessageHistoryStoreInstrumentation : Instrumentation() {
         console = arguments?.getString("console") == "true"
         interaction = arguments?.getString("interaction") == "true"
         runtimeDocuments = arguments?.getString("runtimeDocuments") == "true"
+        liveFiles = arguments?.getString("liveFiles") == "true"
         Log.i("JiuLiHistoryTest", "instrumentation created")
         start()
     }
 
     override fun onStart() {
-        if (runtimeDocuments) {
+        if (runtimeDocuments || liveFiles) {
             try {
-                com.hlz7.jiuli.RuntimeDocumentsChecks(this).run()
-                finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "PASS live SAF read/write, write coordination and revoked grants") })
+                com.hlz7.jiuli.RuntimeDocumentsChecks(this).run(liveFiles)
+                finish(Activity.RESULT_OK, Bundle().apply { putString("stream",
+                    if (liveFiles) "PASS writes while framework runs, atomic publish, conflicts and revoked grants"
+                    else "PASS live SAF read/write, write coordination and revoked grants") })
             } catch (failure: Throwable) {
                 finish(Activity.RESULT_CANCELED, Bundle().apply { putString("stream", failure.stackTraceToString()) })
             }

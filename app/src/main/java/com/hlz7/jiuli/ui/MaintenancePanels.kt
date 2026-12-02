@@ -208,6 +208,14 @@ fun AppUpdatePanel() {
         releases.firstOrNull()?.let { newest ->
             Text("最新发布 · ${newest.tag}", style = MaterialTheme.typography.titleMedium)
             ReleaseDownloads(newest, state, saveInProgress, ::offer)
+            val changes = remember(newest.notes) { latestReleaseChanges(newest.notes) }
+            Text("更新内容", style = MaterialTheme.typography.titleSmall)
+            if (changes.isEmpty()) Text("发布者没有填写本版变更，可查看发行说明中的完整提交链接。",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            else MarkdownContent(changes, { text ->
+                context.getSystemService(android.content.ClipboardManager::class.java)
+                    .setPrimaryClip(android.content.ClipData.newPlainText("更新内容", text))
+            }, fontSize = 14)
             val older = releases.drop(1)
             if (older.isNotEmpty()) {
                 TextButton({ history = !history }, modifier = Modifier.fillMaxWidth()) {
@@ -239,6 +247,19 @@ fun AppUpdatePanel() {
         }, enabled = !state.busy && !saveInProgress && checksum.matches(Regex("[a-fA-F0-9]{64}"))) { Text("下载并验证") } },
             dismissButton = { TextButton(onClick = { selected = null }) { Text("取消") } })
     }
+}
+
+internal fun latestReleaseChanges(notes: String): String {
+    val lines = notes.lineSequence().toList()
+    val section = lines.indexOfFirst { it.trim().matches(Regex("#{1,3}\\s*更新内容")) }
+    val body = if (section < 0) lines else lines.drop(section + 1)
+        .takeWhile { !it.trimStart().startsWith("## ") }
+    return body.filterNot { line ->
+        val info = line.trim()
+        info.startsWith("**Full Changelog**", true) || info.startsWith("[查看完整提交](") ||
+            info.startsWith("SHA-256:") || info.startsWith("Source:", true) ||
+            (info.startsWith("Android ") && "arm64-v8a" in info)
+    }.dropWhile(String::isBlank).take(18).joinToString("\n").trim().take(2200)
 }
 
 @Composable

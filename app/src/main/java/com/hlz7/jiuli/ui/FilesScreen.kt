@@ -339,5 +339,5 @@ private fun FilePreview(file: WorkspaceFile, path: List<String>, repository: Run
 }
 
 internal fun isTextFile(name: String): Boolean = name.startsWith('.') || name.substringAfterLast('.', "").lowercase() in
-    setOf("txt", "log", "md", "markdown", "json", "jsonc", "yaml", "yml", "js", "mjs", "cjs", "jsx", "ts", "tsx",
+    setOf("txt", "log", "draft", "md", "markdown", "json", "jsonc", "yaml", "yml", "js", "mjs", "cjs", "jsx", "ts", "tsx",
         "vue", "html", "htm", "css", "scss", "less", "py", "sql", "xml", "ini", "conf", "env", "properties", "toml", "sh", "bat")

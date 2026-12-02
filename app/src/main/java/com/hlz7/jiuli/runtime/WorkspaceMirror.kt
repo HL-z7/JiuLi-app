@@ -238,7 +238,7 @@ class WorkspaceMirror(context: Context) {
             stats.ensureActive()
             require(stats.entries < MAX_ENTRIES) { "共享文件夹条目超过限制" }
             validateName(child.name)
-            if (child.name in setOf(".git", "node_modules")) return@forEach
+            if (child.name in setOf(".git", "node_modules") || child.name.startsWith(RuntimeFileEdit.STAGING_PREFIX)) return@forEach
             if (target == File(localRoot, "plugins") && child.name in app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                     .getStringSet("disabledSharedPlugins", emptySet()).orEmpty()) return@forEach
             val destination = File(target, child.name)
@@ -285,7 +285,7 @@ class WorkspaceMirror(context: Context) {
             stats.ensureActive()
             require(stats.entries < MAX_ENTRIES) { "共享文件夹条目超过限制" }
             validateName(file.name)
-            if (file.name in setOf(".git", "node_modules")) return@forEach
+            if (file.name in setOf(".git", "node_modules") || file.name.startsWith(RuntimeFileEdit.STAGING_PREFIX)) return@forEach
             if (fileManagerRemoved(file.relativeTo(localRoot).invariantSeparatorsPath)) return@forEach
             if (Files.isSymbolicLink(file.toPath())) {
                 stats.progress("跳过符号链接 ${file.name}")

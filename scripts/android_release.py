@@ -20,7 +20,7 @@ CODE_RE = re.compile(r"versionCode = (\d+)")
 
 
 def git(*args):
-    return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
+    return subprocess.check_output(["git", *args], cwd=ROOT, encoding="utf-8").strip()
 
 
 def version(text):
@@ -68,6 +68,44 @@ def set_outputs(**values):
         with open(target, "a", encoding="utf-8") as stream:
             for key, value in values.items():
                 stream.write(f"{key}={value}\n")
+
+
+def release_changes(source, tag):
+    def release_number(value):
+        return tuple(map(int, value.removeprefix("v").split(".")))
+
+    tags = git("tag", "--merged", source, "--list", "v*").splitlines()
+    previous = max((item for item in tags if re.fullmatch(r"v\d+\.\d+\.\d+", item)
+                    and release_number(item) < release_number(tag)), key=release_number, default=None)
+    revision = f"{previous}..{source}" if previous else source
+    log = git("log", "--no-merges", "-60", "--format=%s%x1f%b%x1e", revision)
+    changes = []
+    labels = {"feat": "新增", "fix": "修复", "perf": "优化", "refactor": "改进"}
+    for entry in log.split("\x1e"):
+        if "\x1f" not in entry:
+            continue
+        subject, body = entry.strip("\r\n").split("\x1f", 1)
+        if re.fullmatch(r"chore: 发布 v\d+\.\d+\.\d+", subject) or "Release-Source:" in body:
+            continue
+        notes = re.findall(r"(?m)^Release-Note:[ \t]*([^\r\n]+)", body)
+        if not notes:
+            match = re.fullmatch(r"(feat|fix|perf|refactor)(?:\([^)]*\))?!?:\s*(.+)", subject)
+            notes = [f"{labels[match[1]]}：{match[2]}"] if match else []
+        for item in notes:
+            item = item.strip()[:240]
+            if item and item not in changes:
+                changes.append(item)
+    return changes[:20], previous
+
+
+def release_body(source, tag, digest):
+    changes, previous = release_changes(source, tag)
+    items = "\n".join(f"- {item}" for item in changes) if changes else "此版本没有单独列出的功能变更。"
+    compare = (f"\n\n[查看完整提交]("
+               f"https://github.com/{REPO}/compare/{previous}...{tag})") if previous else ""
+    return (f"## 更新内容\n\n{items}{compare}\n\n"
+            "## 安装信息\n\nAndroid 8.0+ · arm64-v8a / x86_64\n\n"
+            f"SHA-256: `{digest}`\n\n构建来源：`{source}`\n")
 
 
 def prepare():
@@ -141,9 +179,7 @@ def publish():
     if release and not release["draft"]:
         raise RuntimeError("Refusing to replace an already published release")
     if not release:
-        notes = api("/releases/generate-notes", "POST", {"tag_name": tag, "target_commitish": metadata["commit"]})
-        body = (notes or {}).get("body", "")
-        body += f"\n\nAndroid 8.0+ · arm64-v8a / x86_64\n\nSHA-256: `{digest}`\n\nSource: {source}\n"
+        body = release_body(source, tag, digest)
         release = api("/releases", "POST", {"tag_name": tag, "target_commitish": metadata["commit"],
                                            "name": "JiuLi " + tag, "body": body, "draft": True})
     for asset in release.get("assets", []):

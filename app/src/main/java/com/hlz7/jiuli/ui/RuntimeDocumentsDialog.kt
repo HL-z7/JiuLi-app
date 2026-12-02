@@ -54,7 +54,7 @@ internal fun RuntimeDocumentsDialog(dismiss: () -> Unit) {
                     }, modifier = Modifier.semantics { contentDescription = "启用 JiuLi 系统文件入口" })
                 }
                 Text("在支持系统文件选择器的文件管理器中选「JiuLi」，即可直接查看和编辑框架运行文件，无需设置共享目录。")
-                Text("保存前请停止框架和交互终端。关闭入口会让旧链接失效，已打开的文件需由外部编辑器关闭。",
+                Text("框架运行时也可保存普通文件。如果原文件已变化，外部修改会另存为冲突副本。关闭入口会让旧链接失效。",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 error?.let { ErrorNotice(it) }
             }
