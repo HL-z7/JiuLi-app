@@ -132,11 +132,12 @@ class RuntimeDocumentsProvider : DocumentsProvider() {
 
     private fun openAt(path: String, directory: Boolean): ParcelFileDescriptor = try {
         val flags = OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK
-        val closeOnExec = if (Build.VERSION.SDK_INT >= 27) OsConstants.O_CLOEXEC else 0
+        // Android 8.0 supports the open(2) flag but does not expose it in OsConstants.
+        // This is the asm-generic O_CLOEXEC bit on arm64 and x86_64.
+        val closeOnExec = if (Build.VERSION.SDK_INT >= 27) OsConstants.O_CLOEXEC else 0x80000
         if (!visibleType(Os.lstat(path))) throw FileNotFoundException("不支持的文件类型")
         val raw = Os.open(path, flags or closeOnExec, 0)
         try {
-            if (Build.VERSION.SDK_INT < 27) Os.fcntlInt(raw, OsConstants.F_SETFD, OsConstants.FD_CLOEXEC)
             val info = Os.fstat(raw)
             if (!visibleType(info) || (directory && !OsConstants.S_ISDIR(info.st_mode))) {
                 throw FileNotFoundException("文件或目录已变化")
