@@ -25,6 +25,7 @@ class InteractionChecks(private val owner: Instrumentation) {
             (0 until 1000).joinToString("\r\n", postfix = "\r\n") { "终端历史 $it · 中文滚动与自由复制" } +
                 "\u001b[31mERROR colored output\u001b[0m\r\n")
         @Volatile var resets = 0
+        @Volatile var failure: String? = null
         var copied = ""
         @JavascriptInterface override fun initial(): String = JSONObject().put("dark", false).put("fontSize", 14)
             .put("name", "large-fixture.js").put("text", if (editor) source else "").toString()
@@ -35,10 +36,11 @@ class InteractionChecks(private val owner: Instrumentation) {
         @JavascriptInterface fun copy(text: String) { copied = text }
         @JavascriptInterface fun input(text: String) {}
         @JavascriptInterface fun resize(columns: Int, rows: Int) {}
+        @JavascriptInterface override fun failure(message: String) { failure = message }
         @JavascriptInterface @Synchronized fun output(): String {
             val delta = cursor.read(output)
             if (delta.reset) resets++
-            return JSONObject().put("reset", delta.reset).put("data", delta.data).toString()
+            return JSONObject().put("reset", delta.reset).put("data", delta.data).put("more", delta.more).toString()
         }
         @Synchronized fun overflow() {
             val combined = output.transcript + ("high-volume-output-".repeat(4) + "\r\n").repeat(3000)
@@ -63,6 +65,19 @@ class InteractionChecks(private val owner: Instrumentation) {
             touch(web!!, pinch = true)
             Thread.sleep(250)
             check(eval(web!!, "window.JiuLiEditor.fontSize()").toInt() > 14) { "真实双指手势没有改变代码字号" }
+            repeat(5) {
+                touch(web!!, pinch = true, shrink = true)
+                touch(web!!, pinch = true)
+            }
+            eval(web!!, """
+                const editor = document.querySelector('.cm-editor');
+                const fingers = [40,120].map((x,i) => new Touch({identifier:i,target:editor,clientX:x,clientY:250}));
+                editor.dispatchEvent(new TouchEvent('touchstart', {touches:fingers,bubbles:true,cancelable:false}));
+                editor.dispatchEvent(new TouchEvent('touchmove', {touches:fingers,bubbles:true,cancelable:false}));
+                editor.dispatchEvent(new TouchEvent('touchcancel', {touches:[],bubbles:true,cancelable:false}));
+                'ok'
+            """.trimIndent())
+            check(bridge.failure == null) { "多次缩放后代码视图报错：${bridge.failure}" }
             check(decoded(eval(web!!, "window.JiuLiEditor.getText()")) == bridge.source) { "缩放修改了代码正文" }
             eval(web!!, "window.JiuLiEditor.command('undo');'ok'")
             check(decoded(eval(web!!, "window.JiuLiEditor.getText()")) == bridge.source) { "缩放污染了撤回记录" }
@@ -94,7 +109,7 @@ class InteractionChecks(private val owner: Instrumentation) {
             check(terminal.copied.contains("终端历史 0") && terminal.copied.contains("终端历史 999")) { "选择复制没有包含完整缓冲区" }
         } finally { owner.runOnMainSync { web?.destroy(); host.finish() } }
     }
-    private fun touch(web: WebView, pinch: Boolean) {
+    private fun touch(web: WebView, pinch: Boolean, shrink: Boolean = false) {
         val origin = IntArray(2); var width = 0; var height = 0
         owner.runOnMainSync { web.getLocationOnScreen(origin); width = web.width; height = web.height }
         val cx = origin[0] + width / 2f; val cy = origin[1] + height / 2f
@@ -110,14 +125,15 @@ class InteractionChecks(private val owner: Instrumentation) {
             try { check(owner.uiAutomation.injectInputEvent(e, true)) } finally { e.recycle() }
         }
         val startY = if (pinch) cy else origin[1] + height * .24f
-        event(MotionEvent.ACTION_DOWN, 45f, startY, 1)
-        if (pinch) event(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 45f, cy, 2)
+        fun spread(step: Int) = if (shrink) 165f - step * 10f else 45f + step * 10f
+        event(MotionEvent.ACTION_DOWN, spread(0), startY, 1)
+        if (pinch) event(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), spread(0), cy, 2)
         for (i in 1..12) {
-            event(MotionEvent.ACTION_MOVE, 45f + i * 10f, if (pinch) cy else startY + height * .035f * i, if (pinch) 2 else 1)
+            event(MotionEvent.ACTION_MOVE, spread(i), if (pinch) cy else startY + height * .035f * i, if (pinch) 2 else 1)
             Thread.sleep(20)
         }
-        if (pinch) event(MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 165f, cy, 2)
-        event(MotionEvent.ACTION_UP, 165f, if (pinch) cy else startY + height * .42f, 1)
+        if (pinch) event(MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), spread(12), cy, 2)
+        event(MotionEvent.ACTION_UP, spread(12), if (pinch) cy else startY + height * .42f, 1)
     }
     private fun eval(web: WebView, script: String): String {
         val done = CountDownLatch(1); var result = ""

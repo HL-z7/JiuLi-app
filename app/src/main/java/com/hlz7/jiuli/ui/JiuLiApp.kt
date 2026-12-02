@@ -77,8 +77,9 @@ fun JiuLiApp(runtime: RuntimeManager, protocols: ProtocolController, appearance:
     var clearWorkspace by remember { mutableStateOf(false) }
     var contentFocused by rememberSaveable { mutableStateOf(false) }
     var conversationOpen by rememberSaveable { mutableStateOf(false) }
-    val initialRuntime = remember(runtime) { runtime.state.value.copy(logs = emptyList()) }
-    val state by remember(runtime, page) { runtime.state.map { if (page == Page.ENV) it else it.copy(logs = emptyList()) }.distinctUntilChanged() }.collectAsStateWithLifecycle(initialValue = initialRuntime)
+    val initialRuntime = remember(runtime) { runtime.state.value.copy(logs = emptyList(), logStart = 0) }
+    val state by remember(runtime) { runtime.state.map { it.copy(logs = emptyList(), logStart = 0) }.distinctUntilChanged() }
+        .collectAsStateWithLifecycle(initialValue = initialRuntime)
     val protocolState by protocols.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val updates = remember(context) { com.hlz7.jiuli.runtime.AppUpdates.get(context) }
@@ -222,6 +223,8 @@ fun JiuLiApp(runtime: RuntimeManager, protocols: ProtocolController, appearance:
                                 when (page) {
                                     Page.HOME -> HomeScreen(state, protocolState, start, stop, prepareInstall,
                                         { navigate(Page.ENV) }, { navigate(Page.MESSAGE) }, { navigate(Page.FILES) }, restart,
+                                        { fastRestart -> RuntimeService.request(context, if (fastRestart) RuntimeService.ACTION_FORCE_RESTART
+                                            else RuntimeService.ACTION_FORCE_STOP) },
                                         { managementTab = it; showManagement = true }, runtime)
                                     Page.AI -> AiScreen(protocols) { route ->
                                         when (route) {

@@ -5,9 +5,8 @@ import android.content.Context
 import android.graphics.Color
 import android.view.View
 import android.view.ViewGroup
-import android.webkit.ConsoleMessage
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.JavascriptInterface
-import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -17,6 +16,7 @@ import java.io.ByteArrayInputStream
 internal interface OfflineBridge {
     @JavascriptInterface fun initial(): String
     @JavascriptInterface fun failure(message: String) {}
+    fun rendererGone() { failure("Android WebView 渲染进程已退出") }
 }
 
 /** A small HTML host and allowlisted local resources, independent of WebView data-URL size limits. */
@@ -34,7 +34,7 @@ internal fun offlineWeb(context: Context, script: String, dark: Boolean, bridge:
         .cm-editor{height:100%;min-height:0}.cm-scroller{min-height:0}</style></head>
         <body><div id="root"></div><script>window.onerror=function(m){JiuLi.failure(String(m));};
         window.addEventListener('unhandledrejection',function(e){JiuLi.failure(String(e.reason));});</script>
-        <script src="/studio/$script.js"></script></body></html>"""
+        <script src="/studio/$script.js" onerror="JiuLi.failure('离线组件加载失败')"></script></body></html>"""
     return WebView(context).apply {
         layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         setBackgroundColor(Color.parseColor(background))
@@ -74,10 +74,10 @@ internal fun offlineWeb(context: Context, script: String, dark: Boolean, bridge:
             override fun onPageFinished(view: WebView, url: String?) {
                 view.post { view.requestLayout(); view.invalidate(); view.evaluateJavascript("window.dispatchEvent(new Event('resize'))", null) }
             }
-        }
-        webChromeClient = object : WebChromeClient() {
-            override fun onConsoleMessage(message: ConsoleMessage?): Boolean {
-                if (message?.messageLevel() == ConsoleMessage.MessageLevel.ERROR) bridge.failure(message.message().take(500))
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                // The host removes the dead view and releases it. Chromium console diagnostics
+                // are not script failures; window.onerror above reports actual uncaught errors.
+                bridge.rendererGone()
                 return true
             }
         }

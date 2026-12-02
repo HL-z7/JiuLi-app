@@ -25,6 +25,9 @@ class InteractiveTerminal private constructor(context: Context) {
     @Volatile private var stopRequested = false
     private var sessionJob: Job? = null
     @Volatile private var dimensions = 100 to 28
+    private val outputLock = Any()
+    private val pendingOutput = StringBuilder()
+    private var pendingDropped = 0L
     val history = TerminalHistory(app)
 
     @OptIn(DelicateCoroutinesApi::class, ExperimentalCoroutinesApi::class)
@@ -39,6 +42,7 @@ class InteractiveTerminal private constructor(context: Context) {
         sessionJob = scope.launch(start = CoroutineStart.ATOMIC) {
             var archive: Job? = null
             var writer: Job? = null
+            var publisher: Job? = null
             var opened = false
             try {
                 val size = dimensions
@@ -85,15 +89,24 @@ class InteractiveTerminal private constructor(context: Context) {
                         if (saved != transcript) { saveHistory(0); saved = transcript }
                     }
                 }
+                publisher = launch {
+                    while (isActive) {
+                        delay(60)
+                        publishOutput()
+                    }
+                }
                 owned.inputStream.reader(Charsets.UTF_8).use { reader ->
                     val chars = CharArray(4096)
                     while (true) {
                         val n = reader.read(chars)
                         if (n < 0) break
-                        mutable.update {
-                            val combined = it.transcript + String(chars, 0, n)
-                            val removed = (combined.length - 200_000).coerceAtLeast(0)
-                            it.copy(transcript = combined.takeLast(200_000), outputOffset = it.outputOffset + removed)
+                        synchronized(outputLock) {
+                            pendingOutput.append(chars, 0, n)
+                            if (pendingOutput.length > MAX_TRANSCRIPT + 32_768) {
+                                val removed = cutPrefix(pendingOutput)
+                                pendingOutput.delete(0, removed)
+                                pendingDropped += removed
+                            }
                         }
                     }
                 }
@@ -106,6 +119,8 @@ class InteractiveTerminal private constructor(context: Context) {
                 frames.close()
                 process?.destroy(); process = null
                 writer?.cancelAndJoin(); archive?.cancelAndJoin()
+                publisher?.cancelAndJoin()
+                publishOutput()
                 if (opened) saveHistory(System.currentTimeMillis())
                 mutable.update { it.copy(running = false, opening = false) }
                 val runtime = RuntimeManager.get(app)
@@ -121,17 +136,40 @@ class InteractiveTerminal private constructor(context: Context) {
     }
     fun write(text: String) {
         check(mutable.value.running && !mutable.value.opening) { "终端正在准备，请等待提示符出现" }
-        require(text.toByteArray().size <= 32768) { "单次输入过长" }
-        check(input?.trySend(Frame(0, text.toByteArray(Charsets.UTF_8)))?.isSuccess == true) { "终端未启动或输入队列繁忙" }
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        require(bytes.size <= 32768) { "单次输入过长" }
+        check(input?.trySend(Frame(0, bytes))?.isSuccess == true) { "终端未启动或输入队列繁忙" }
     }
     fun resize(columns: Int, rows: Int) {
         if (columns !in 1..1000 || rows !in 1..1000) return
         dimensions = columns to rows
         input?.trySend(Frame(1, byteArrayOf((columns shr 8).toByte(), columns.toByte(), (rows shr 8).toByte(), rows.toByte())))
     }
-    fun clear() { mutable.update {
-        it.copy(transcript = "", outputOffset = it.outputOffset + it.transcript.length, clearGeneration = it.clearGeneration + 1)
-    } }
+    private fun cutPrefix(text: CharSequence): Int {
+        val cut = (text.length - MAX_TRANSCRIPT).coerceAtLeast(0)
+        return if (cut > 0 && Character.isHighSurrogate(text[cut - 1]) && Character.isLowSurrogate(text[cut])) cut + 1 else cut
+    }
+    private fun publishOutput() = synchronized(outputLock) {
+        if (pendingOutput.isEmpty()) return@synchronized
+        val suffix = pendingOutput.toString()
+        mutable.update { previous ->
+            val discarded = if (pendingDropped > 0) previous.transcript.length.toLong() + pendingDropped else 0
+            val joined = if (pendingDropped > 0) suffix else previous.transcript + suffix
+            val cut = cutPrefix(joined)
+            previous.copy(transcript = if (cut > 0) joined.substring(cut) else joined,
+                outputOffset = previous.outputOffset + discarded + cut)
+        }
+        pendingOutput.setLength(0)
+        pendingDropped = 0
+    }
+    fun clear() = synchronized(outputLock) {
+        mutable.update {
+            it.copy(transcript = "", outputOffset = it.outputOffset + it.transcript.length + pendingDropped + pendingOutput.length,
+                clearGeneration = it.clearGeneration + 1)
+        }
+        pendingOutput.setLength(0)
+        pendingDropped = 0
+    }
     @Synchronized fun stop() {
         stopRequested = true
         val owned = process
@@ -148,6 +186,7 @@ class InteractiveTerminal private constructor(context: Context) {
         catch (failure: Exception) { mutable.update { it.copy(error = "会话存档失败：${failure.message}") } }
     }
     companion object {
+        private const val MAX_TRANSCRIPT = 200_000
         @Volatile private var instance: InteractiveTerminal? = null
         fun get(context: Context): InteractiveTerminal = instance ?: synchronized(this) {
             instance ?: InteractiveTerminal(context).also { instance = it }

@@ -73,6 +73,7 @@ fun TerminalScreen(modifier: Modifier = Modifier) {
     var pluginManager by remember { mutableStateOf(false) }
     var colorDialog by remember { mutableStateOf(false) }
     var terminalMenu by remember { mutableStateOf(false) }
+    var rendererLost by remember { mutableStateOf(false) }
     val acceptsInput = state.running && !state.opening && !state.closing
     LaunchedEffect(state.opening, state.running) { if (state.running && !state.opening) error = null }
     fun write(text: String): Boolean {
@@ -143,13 +144,16 @@ fun TerminalScreen(modifier: Modifier = Modifier) {
         }
         Surface(Modifier.weight(1f).fillMaxWidth(), shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
             color = background, border = surfaceOutline()) {
-                AndroidView(factory = {
+                if (rendererLost) Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("终端渲染已断开，后台会话和输出仍保留。", color = if (dark) Color.White else Color.Black)
+                    Button({ rendererLost = false; selecting = false; error = null }) { Text("恢复终端画面") }
+                } else AndroidView(factory = {
                     offlineWeb(it, "terminal", dark, TerminalBridge(terminal, console, fontSize,
                         { text -> error = text }, { text -> notice = text }, { text ->
                             context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("终端选中内容", text.take(200_000)))
                             notice = if (text.length > 200_000) "已复制前 200000 个字符；选中内容过长，请分段复制"
                                 else "已复制选中的终端内容"
-                        }), backgroundHex).also { web = it }
+                        }, { rendererLost = true }), backgroundHex).also { web = it }
                 }, update = {
                     val appearance = Triple(fontSize, backgroundHex, dark)
                     if (it.tag != appearance) {
@@ -208,7 +212,13 @@ fun TerminalScreen(modifier: Modifier = Modifier) {
             Surface(Modifier.fillMaxSize().then(entranceMotion("terminal-transcript", panel = true))) {
                 Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(16.dp)) {
                     WorkspaceHeader("历史终端输出") { IconButton(onClick = { record = null }) { Icon(Icons.Rounded.Close, "关闭输出") } }
-                    LazyColumn { item { SelectionContainer { Text(entry.transcript, fontFamily = FontFamily.Monospace, fontSize = fontSize.sp) } } }
+                    val lines = remember(entry.id, entry.transcript) { entry.transcript.lineSequence()
+                        .flatMap { line -> if (line.isEmpty()) sequenceOf("") else line.chunked(2048).asSequence() }.toList() }
+                    SelectionContainer {
+                        LazyColumn {
+                            items(lines) { line -> Text(line, fontFamily = FontFamily.Monospace, fontSize = fontSize.sp) }
+                        }
+                    }
                 }
             }
         }
@@ -219,9 +229,10 @@ fun TerminalScreen(modifier: Modifier = Modifier) {
 
 private class TerminalBridge(private val terminal: InteractiveTerminal, private val console: ConsolePreferences, private val fontSize: Int,
                              private val onError: (String) -> Unit, private val onNotice: (String) -> Unit,
-                             private val onCopy: (String) -> Unit) : OfflineBridge {
+                             private val onCopy: (String) -> Unit, private val onRendererLost: () -> Unit) : OfflineBridge {
     private val cursor = TerminalOutputCursor()
     private var directoryHint = false
+    private var recentOutput = ""
     @JavascriptInterface override fun initial(): String {
         val style = console.style.value
         val background = style.terminalColor
@@ -232,17 +243,20 @@ private class TerminalBridge(private val terminal: InteractiveTerminal, private 
     @JavascriptInterface override fun failure(message: String) {
         Handler(Looper.getMainLooper()).post { onError("终端视图加载失败：${message.take(200)}") }
     }
+    override fun rendererGone() { onRendererLost() }
     @JavascriptInterface fun output(): String {
         val state = terminal.state.value
-        val text = state.transcript
-        val delta = cursor.read(state)
+        val delta = cursor.read(state, chunkSize = 32_768)
+        if (delta.reset) { directoryHint = false; recentOutput = "" }
+        val text = recentOutput + delta.data
+        recentOutput = text.takeLast(256)
         if (!directoryHint && text.contains("already exists") && text.contains("not an empty")) {
             directoryHint = true
             Handler(Looper.getMainLooper()).post {
                 onNotice("目标插件目录已存在。已有 Git 仓库请更新；共享副本缺少 .git 时，可到「插件安装与更新」勾选保留旧目录后重新安装。")
             }
         }
-        return JSONObject().put("reset", delta.reset).put("data", delta.data).toString()
+        return JSONObject().put("reset", delta.reset).put("data", delta.data).put("more", delta.more).toString()
     }
     @JavascriptInterface fun input(text: String) {
         try { terminal.write(text) } catch (failure: Exception) {

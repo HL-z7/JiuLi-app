@@ -22,7 +22,7 @@ import org.json.JSONObject
 @Composable
 fun HomeScreen(state: RuntimeState, protocols: ProtocolUiState, onStart: () -> Unit, onStop: () -> Unit,
                onInstall: () -> Unit, onEnvironment: () -> Unit, onMessages: () -> Unit, onFiles: () -> Unit,
-               onRestart: () -> Unit, onManagement: (ManagementTab) -> Unit, runtime: RuntimeManager) {
+               onRestart: () -> Unit, onForce: (Boolean) -> Unit, onManagement: (ManagementTab) -> Unit, runtime: RuntimeManager) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val dashboardPreferences = remember { context.getSharedPreferences("dashboard", android.content.Context.MODE_PRIVATE) }
     var sourceKey by rememberSaveable { mutableStateOf(dashboardPreferences.getString("source", "local").orEmpty()) }
@@ -35,6 +35,7 @@ fun HomeScreen(state: RuntimeState, protocols: ProtocolUiState, onStart: () -> U
     var appMemory by remember { mutableLongStateOf(0) }
     var device by remember { mutableStateOf(JSONObject()) }
     var localInfo by remember { mutableStateOf<JSONObject?>(null) }
+    var forceConfirmation by remember { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(Unit) { while (true) { delay(15_000); refresh++ } }
     LaunchedEffect(source, refresh, state.running) {
         loading = true; error = null
@@ -86,6 +87,16 @@ fun HomeScreen(state: RuntimeState, protocols: ProtocolUiState, onStart: () -> U
                         Spacer(Modifier.width(6.dp)); Text(if (!state.installed) "安装环境" else if (state.running) "停止服务" else "启动服务")
                     }
                     OutlinedButton(onClick = if (state.running) onRestart else onEnvironment, enabled = !state.busy) { Text(if (state.running) "重启" else "环境") }
+                }
+                if (source == null && state.installed) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val canInterrupt = state.starting || !state.busy
+                    OutlinedButton(onClick = { forceConfirmation = false }, modifier = Modifier.weight(1f),
+                        enabled = canInterrupt && (state.running || state.starting)) {
+                        Text("强制停止", color = if (canInterrupt && (state.running || state.starting))
+                            MaterialTheme.colorScheme.error else LocalContentColor.current)
+                    }
+                    FilledTonalButton(onClick = { forceConfirmation = true }, modifier = Modifier.weight(1f),
+                        enabled = canInterrupt) { Text("强制重启") }
                 }
             }
         }
@@ -168,6 +179,14 @@ fun HomeScreen(state: RuntimeState, protocols: ProtocolUiState, onStart: () -> U
         item { LinkRow(Icons.Rounded.Update, "框架与插件版本", "检查更新、查看提交、回退版本", { onManagement(ManagementTab.VERSIONS) }) }
         state.error?.let { text -> item { ErrorNotice(text) } }
         item { Spacer(Modifier.height(8.dp)) }
+    }
+    forceConfirmation?.let { restart ->
+        val label = if (restart) "强制重启" else "强制停止"
+        AlertDialog(onDismissRequest = { forceConfirmation = null }, title = { Text(label) }, text = {
+            Text(if (restart) "结束本机框架进程树后直接从运行目录启动，跳过共享目录同步。未写盘的数据可能丢失。"
+                else "结束本机框架进程树，跳过共享目录导出。未写盘的数据可能丢失。")
+        }, confirmButton = { TextButton({ forceConfirmation = null; onForce(restart) }) { Text(label) } },
+            dismissButton = { TextButton({ forceConfirmation = null }) { Text("取消") } })
     }
 }
 

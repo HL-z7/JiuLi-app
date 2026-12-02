@@ -183,6 +183,22 @@ class GitHubSources(context: Context) {
     }
 
     companion object {
+        internal fun frameworkReleaseHead(): String {
+            val request = Request.Builder().url("https://api.github.com/repos/HL-z7/JiuLi/git/ref/heads/release")
+                .header("Accept", "application/vnd.github+json").cacheControl(okhttp3.CacheControl.FORCE_NETWORK).build()
+            val connection = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+                .callTimeout(12, TimeUnit.SECONDS).build()
+            return connection.newCall(request).execute().use { response ->
+                check(response.isSuccessful) { "GitHub release 引用查询失败（HTTP ${response.code}）" }
+                val body = response.body ?: error("GitHub 未返回 release 引用")
+                check(!body.source().request(16_385)) { "GitHub release 引用响应过大" }
+                val ref = JSONObject(body.string())
+                val target = ref.getJSONObject("object")
+                require(ref.optString("ref") == "refs/heads/release" && target.optString("type") == "commit")
+                target.getString("sha").also { require(it.matches(Regex("[a-f0-9]{40,64}"))) }
+            }
+        }
+
         private const val MAX_DOWNLOAD = 1024L * 1024 * 1024
         fun repository(input: String): String {
             val value = input.trim().removePrefix("https://github.com/").trim('/').removeSuffix(".git")

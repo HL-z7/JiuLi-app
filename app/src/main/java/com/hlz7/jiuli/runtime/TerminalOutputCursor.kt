@@ -1,6 +1,6 @@
 package com.hlz7.jiuli.runtime
 
-data class TerminalOutputDelta(val reset: Boolean, val data: String)
+data class TerminalOutputDelta(val reset: Boolean, val data: String, val more: Boolean = false)
 
 /** Absolute character offsets survive eviction of the native transcript's prefix.
  * Only a new session or an explicit clear may reset xterm's scrollback. */
@@ -24,6 +24,7 @@ class TerminalOutputCursor {
         val data = state.transcript.substring(from, until)
         position = state.outputOffset + until
         return TerminalOutputDelta(reset, if (missed == 0L) data
-            else "\r\n\u001b[33m[输出过快，略过 $missed 个字符，保留当前滚动位置]\u001b[0m\r\n$data")
+            else "\r\n\u001b[33m[输出过快，略过 $missed 个字符，保留当前滚动位置]\u001b[0m\r\n$data",
+            more = until < state.transcript.length)
     }
 }

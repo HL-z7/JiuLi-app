@@ -22,21 +22,23 @@ export function installEditorPinch(view, getSize, commit) {
       layers: [view.contentDOM, view.dom.querySelector(".cm-gutters")].filter(Boolean).map(node => {
         const rect = node.getBoundingClientRect(); return { node, x: x - rect.left, y: y - rect.top };
       }) };
-    e.preventDefault();
+    if (e.cancelable) e.preventDefault();
   }, { passive: false, capture: true });
   view.dom.addEventListener("touchmove", e => {
     if (!gesture || e.touches.length !== 2) return;
     gesture.next = Math.max(8, Math.min(32, gesture.size * distance(e.touches) / gesture.distance));
     if (!frame) frame = requestAnimationFrame(preview);
-    e.preventDefault(); e.stopPropagation();
+    if (e.cancelable) e.preventDefault();
+    e.stopPropagation();
   }, { passive: false, capture: true });
   function end(e) {
     if (!gesture || e.touches.length >= 2) return;
     if (frame) { cancelAnimationFrame(frame); frame = 0; }
     const finished = gesture; gesture = null;
     for (const { node } of finished.layers) { node.style.transform = ""; node.style.transformOrigin = ""; node.style.willChange = ""; }
-    commit(Math.round(finished.next), finished.anchor);
-    e.preventDefault();
+    const next = Math.round(finished.next);
+    if (e.type !== "touchcancel" && next !== finished.size) commit(next, finished.anchor);
+    if (e.cancelable) e.preventDefault();
   }
   view.dom.addEventListener("touchend", end, { passive: false, capture: true });
   view.dom.addEventListener("touchcancel", end, { passive: false, capture: true });

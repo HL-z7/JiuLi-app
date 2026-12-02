@@ -12,6 +12,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -44,6 +45,8 @@ import com.hlz7.jiuli.runtime.LogLevel
 import com.hlz7.jiuli.runtime.LinuxDistribution
 import com.hlz7.jiuli.runtime.LinuxMirror
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 private val InstallSteps = listOf(
     "运行工具" to "校验 PRoot 与原生资产",
@@ -169,7 +172,7 @@ fun EnvironmentScreen(state: RuntimeState, runtime: RuntimeManager, onInstall: (
                     }
                 }
                 item { WorkspaceCard(state, workspace, compact = true) }
-            } else if (selected == 1) LogConsole(state.logs, runtime::clearLogs, state.running, runtime::writeProcessInput)
+            } else if (selected == 1) RuntimeLogConsole(runtime, state.running)
             else TerminalScreen()
         }
     }
@@ -241,7 +244,15 @@ fun InstallSheet(state: RuntimeState, onChooseFolder: () -> Unit, onDismiss: () 
 }
 
 @Composable
-private fun LogConsole(logs: List<String>, onClear: () -> Unit, processRunning: Boolean,
+private fun RuntimeLogConsole(runtime: RuntimeManager, running: Boolean) {
+    val stream = remember(runtime) { runtime.state.map { it.logStart to it.logs }.distinctUntilChanged() }
+    val initial = remember(runtime) { runtime.state.value.let { it.logStart to it.logs } }
+    val snapshot by stream.collectAsStateWithLifecycle(initialValue = initial)
+    LogConsole(snapshot.second, snapshot.first, runtime::clearLogs, running, runtime::writeProcessInput)
+}
+
+@Composable
+private fun LogConsole(logs: List<String>, start: Long, onClear: () -> Unit, processRunning: Boolean,
                        onInput: suspend (String) -> Unit, allowFullscreen: Boolean = true) {
     var query by rememberSaveable { mutableStateOf("") }
     var follow by rememberSaveable { mutableStateOf(true) }
@@ -258,9 +269,25 @@ private fun LogConsole(logs: List<String>, onClear: () -> Unit, processRunning: 
     val darkConsole = consoleStyle.dark
     var colorDialog by remember { mutableStateOf(false) }
     val list = rememberLazyListState()
-    val filtered = remember(logs, query) { logs.filter { it.contains(query, ignoreCase = true) } }
-    LaunchedEffect(logs.size, logs.lastOrNull(), query, follow) {
-        if (follow && filtered.isNotEmpty()) list.scrollToItem(filtered.lastIndex)
+    val filtered = remember(logs, start, query) {
+        logs.mapIndexedNotNull { index, line ->
+            if (query.isBlank() || line.contains(query, ignoreCase = true)) start + index to line else null
+        }
+    }
+    LaunchedEffect(filtered.lastOrNull()?.first, query, follow, fullscreen) {
+        if (follow && !fullscreen && filtered.isNotEmpty()) list.requestScrollToItem(filtered.lastIndex)
+    }
+    LaunchedEffect(list) {
+        list.interactionSource.interactions.collect { if (it is DragInteraction.Start) follow = false }
+    }
+    fun copyTail(): String {
+        var chars = 0
+        val lines = filtered.asReversed().takeWhile { (_, line) ->
+            val include = chars < 120_000
+            chars += line.length + 1
+            include
+        }
+        return lines.asReversed().joinToString("\n") { it.second }.takeLast(120_000)
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
@@ -275,12 +302,12 @@ private fun LogConsole(logs: List<String>, onClear: () -> Unit, processRunning: 
             if (allowFullscreen) IconButton(onClick = { fullscreen = true }) { Icon(Icons.Rounded.Fullscreen, "全屏查看日志") }
             IconButton(onClick = {
                 context.getSystemService(ClipboardManager::class.java).setPrimaryClip(
-                    ClipData.newPlainText("JiuLi 日志", filtered.joinToString("\n").takeLast(120_000)))
+                    ClipData.newPlainText("JiuLi 日志", copyTail()))
             }, enabled = filtered.isNotEmpty()) { Icon(Icons.Rounded.ContentCopy, "复制筛选后的日志") }
             IconButton(onClick = {
                 runCatching {
                     context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
-                        .putExtra(Intent.EXTRA_TEXT, filtered.joinToString("\n").takeLast(120_000)), "分享 JiuLi 日志"))
+                        .putExtra(Intent.EXTRA_TEXT, copyTail()), "分享 JiuLi 日志"))
                 }.onFailure { shareError = "未找到可分享日志的应用" }
             }, enabled = filtered.isNotEmpty()) { Icon(Icons.Rounded.Share, "分享筛选后的日志") }
             IconButton(onClick = onClear, enabled = logs.isNotEmpty()) { Icon(Icons.Rounded.DeleteOutline, "清空框架日志") }
@@ -297,13 +324,15 @@ private fun LogConsole(logs: List<String>, onClear: () -> Unit, processRunning: 
         Surface(modifier = Modifier.weight(1f).fillMaxWidth(), shape = RoundedCornerShape(20.dp), color = consoleStyle.background,
             border = surfaceOutline()) {
             Column {
-                if (filtered.isEmpty()) Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                if (fullscreen) Spacer(Modifier.fillMaxSize())
+                else if (filtered.isEmpty()) Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                     Text(if (logs.isEmpty()) "等待运行日志…" else "没有匹配的日志", color = if (darkConsole) Color(0xFFB2C0D8) else Color(0xFF343D4D), fontSize = 12.sp)
                 } else SelectionContainer {
                     LazyColumn(Modifier.fillMaxSize().then(if (wrap) Modifier else Modifier.horizontalScroll(rememberScrollState())), state = list, contentPadding = PaddingValues(14.dp),
                         verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        itemsIndexed(filtered) { _, line ->
-                            val tint = when (LogLevel.of(line)) {
+                        itemsIndexed(filtered, key = { _, entry -> entry.first }) { _, (_, line) ->
+                            val level = remember(line) { LogLevel.of(line) }
+                            val tint = when (level) {
                                 LogLevel.ERROR -> if (darkConsole) Color(0xFFFFB4A8) else Color(0xFFB42332)
                                 LogLevel.WARN -> if (darkConsole) Color(0xFFE9D097) else Color(0xFF80500B)
                                 LogLevel.MARK -> if (darkConsole) Color(0xFFAFE0BD) else Color(0xFF1F6942)
@@ -351,7 +380,7 @@ private fun LogConsole(logs: List<String>, onClear: () -> Unit, processRunning: 
                     Text("框架实时日志", Modifier.weight(1f).padding(16.dp), style = MaterialTheme.typography.titleMedium)
                     IconButton(onClick = { fullscreen = false }) { Icon(Icons.Rounded.FullscreenExit, "退出全屏日志") }
                 }
-                LogConsole(logs, onClear, processRunning, onInput, allowFullscreen = false)
+                LogConsole(logs, start, onClear, processRunning, onInput, allowFullscreen = false)
             }
         }
     }

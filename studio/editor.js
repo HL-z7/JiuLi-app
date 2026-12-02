@@ -108,7 +108,9 @@ const view = new EditorView({
   parent: document.getElementById("root"),
 });
 function setFontSize(size, anchor = null) {
-  fontSize = Math.max(8, Math.min(32, size));
+  const next = Math.max(8, Math.min(32, size));
+  if (next === fontSize) return;
+  fontSize = next;
   view.dispatch({ effects: [font.reconfigure(fontStyle()),
     ...(anchor == null ? [] : [EditorView.scrollIntoView(anchor, { y: "center" })])] });
   view.requestMeasure();

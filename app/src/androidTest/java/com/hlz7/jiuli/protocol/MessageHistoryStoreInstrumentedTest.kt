@@ -17,6 +17,7 @@ class MessageHistoryStoreInstrumentation : Instrumentation() {
     private var editorPreview = false
     private var advanced = false
     private var console = false
+    private var interaction = false
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         features = arguments?.getString("features") == "true"
@@ -24,11 +25,21 @@ class MessageHistoryStoreInstrumentation : Instrumentation() {
         editorPreview = arguments?.getString("editorPreview") == "true"
         advanced = arguments?.getString("advanced") == "true"
         console = arguments?.getString("console") == "true"
+        interaction = arguments?.getString("interaction") == "true"
         Log.i("JiuLiHistoryTest", "instrumentation created")
         start()
     }
 
     override fun onStart() {
+        if (interaction) {
+            try {
+                com.hlz7.jiuli.InteractionChecks(this).run()
+                finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "PASS repeated editor zoom and terminal output pressure") })
+            } catch (failure: Throwable) {
+                finish(Activity.RESULT_CANCELED, Bundle().apply { putString("stream", failure.stackTraceToString()) })
+            }
+            return
+        }
         if (console) { com.hlz7.jiuli.ConsoleIntegrationChecks(this).run(); return }
         if (advanced) { com.hlz7.jiuli.AdvancedChecks(this).run(); return }
         if (editorPreview) { com.hlz7.jiuli.EditorPreviewChecks(this).run(); return }

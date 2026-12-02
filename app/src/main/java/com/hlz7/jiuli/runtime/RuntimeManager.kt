@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Build
 import android.system.Os
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -33,7 +34,8 @@ import java.util.concurrent.TimeUnit
     val workspaceLastSyncAt: Long = 0, val installing: Boolean = false,
     val installStep: Int = 0, val startedAtElapsedMs: Long = 0, val distribution: LinuxDistribution? = null,
     val hasEnvironment: Boolean = false, val savedProject: Boolean = false, val removalPending: Boolean = false,
-    val aptMirror: String = "", val maintenanceReport: String? = null,
+    val aptMirror: String = "", val maintenanceReport: String? = null, val starting: Boolean = false,
+    val logStart: Long = 0,
 )
 
 class RuntimeManager private constructor(context: Context) {
@@ -59,6 +61,22 @@ class RuntimeManager private constructor(context: Context) {
         removalPending = retiredGuest.exists(), savedProject = savedProject.isDirectory,
         aptMirror = preferences.getString("activeAptMirror", "").orEmpty()))
     val state: StateFlow<RuntimeState> = mutable
+    private val logLock = Any()
+    private val logLines = ArrayDeque<String>(600)
+    private var logSequence = 0L
+    private val logUpdates = Channel<Unit>(Channel.CONFLATED)
+    init {
+        CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
+            for (update in logUpdates) {
+                delay(80)
+                synchronized(logLock) {
+                    val start = logSequence - logLines.size
+                    val snapshot = logLines.toList()
+                    mutable.update { it.copy(logs = snapshot, logStart = start) }
+                }
+            }
+        }
+    }
     private val operations = Mutex()
     private val http = OkHttpClient.Builder().followRedirects(true).followSslRedirects(false)
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(25, TimeUnit.SECONDS)
@@ -173,7 +191,10 @@ class RuntimeManager private constructor(context: Context) {
         }
     }
 
-    fun clearLogs() { mutable.update { it.copy(logs = emptyList()) } }
+    fun clearLogs() = synchronized(logLock) {
+        logLines.clear()
+        mutable.update { it.copy(logs = emptyList(), logStart = logSequence) }
+    }
 
     suspend fun writeProcessInput(text: String) = withContext(Dispatchers.IO) {
         require(text.toByteArray().size <= 8192) { "单次输入不能超过 8 KiB" }
@@ -250,8 +271,14 @@ class RuntimeManager private constructor(context: Context) {
     }
 
     private fun log(line: String) {
-        val clean = LogRedactor.clean(line).take(2000)
-        mutable.update { it.copy(logs = (it.logs + clean).takeLast(600)) }
+        val redacted = LogRedactor.clean(line.take(8192))
+        val clean = if (redacted.length > 2000) redacted.take(1975) + " …[本行过长，已截断]" else redacted
+        synchronized(logLock) {
+            if (logLines.size == 600) logLines.removeFirst()
+            logLines.addLast(clean)
+            logSequence++
+        }
+        logUpdates.trySend(Unit)
     }
 
     private fun stage(phase: String, progress: Float) {
@@ -277,7 +304,7 @@ class RuntimeManager private constructor(context: Context) {
             .putString("mirrorImage", options.customImage).putBoolean("mirrorFallback", options.fallback).apply()
     }
 
-    suspend fun maintain(action: EnvironmentAction, options: LinuxInstallOptions?) = withContext(Dispatchers.IO) {
+    suspend fun maintain(action: EnvironmentAction, options: LinuxInstallOptions?, packageSpecs: List<String>? = null) = withContext(Dispatchers.IO) {
         try {
             mutable.update { it.copy(error = null, maintenanceReport = null, phase = "正在${action.label}") }
             if (action == EnvironmentAction.UPDATE_FRAMEWORK) {
@@ -298,7 +325,7 @@ class RuntimeManager private constructor(context: Context) {
                     val current = installOptions()
                     when (action) {
                         EnvironmentAction.CHECK_PACKAGES -> checkPackages()
-                        EnvironmentAction.INSTALL_BASE -> installLinuxDependencies(current, BASE_LINUX_PACKAGES)
+                        EnvironmentAction.INSTALL_BASE -> installMaintenancePackages(current, PackageSelection.decode(packageSpecs))
                         EnvironmentAction.INSTALL_MEDIA -> installLinuxDependencies(current, "ffmpeg")
                         EnvironmentAction.INSTALL_BROWSER -> installBrowser(current)
                         EnvironmentAction.SWITCH_MIRROR -> switchAptMirror(requireNotNull(options).copy(distribution = current.distribution))
@@ -318,6 +345,49 @@ class RuntimeManager private constructor(context: Context) {
             log("${action.label}失败：$error")
         }
     }
+
+    private suspend fun installMaintenancePackages(options: LinuxInstallOptions, selected: List<PackageSelection>) {
+        val apt = selected.flatMap { (item, version) ->
+            item.apt.map { if (version.isEmpty()) it else "$it=$version" }
+        }
+        if (apt.isNotEmpty()) {
+            val allowDowngrade = selected.any { it.packageId.apt.isNotEmpty() && it.version.isNotEmpty() }
+            installLinuxDependencies(options, apt.joinToString(" ") { LocalManagement.quote(it) }, allowDowngrade)
+        }
+        // Keep npm last: the bundled npm can install pnpm even when npm itself is being replaced.
+        for ((item, version) in selected.sortedBy { it.packageId == MaintenancePackage.NPM }) {
+            val name = item.npm ?: continue
+            val spec = LocalManagement.quote("$name@${version.ifBlank { "latest" }}")
+            runGuest("npm install --global --prefix /usr/local --ignore-scripts --engine-strict " +
+                "--fetch-retries=1 --fetch-timeout=30000 --registry=https://registry.npmjs.org $spec", 180)
+        }
+    }
+
+    internal suspend fun maintenanceVersions(item: MaintenancePackage, refresh: Boolean = false): List<String> =
+        withContext(Dispatchers.IO) {
+            withStoppedFiles {
+                check(installedOnDisk()) { "请先安装运行环境" }
+                val npm = item.npm
+                val output = mutableListOf<String>()
+                if (npm == null) {
+                    val name = item.apt.singleOrNull() ?: return@withStoppedFiles emptyList()
+                    val cacheOptions = if (refresh) {
+                        prepareApt(installOptions())
+                        "-o Dir::Etc::sourcelist=/etc/apt/jiuli-install.list -o Dir::Etc::sourceparts=- "
+                    } else ""
+                    runGuest("apt-cache ${cacheOptions}madison $name", 20) { line ->
+                        line.split('|').getOrNull(1)?.trim()?.takeIf(PackageSelection.aptVersion::matches)?.let(output::add)
+                    }
+                } else {
+                    runGuest("set -o pipefail; npm view $npm versions --json --fetch-retries=0 --fetch-timeout=12000 " +
+                        "--registry=https://registry.npmjs.org | node -e " +
+                        LocalManagement.quote("let t='';process.stdin.on('data',c=>t+=c).on('end',()=>JSON.parse(t).filter(x=>/^\\d+\\.\\d+\\.\\d+$/.test(x)).slice(-35).reverse().forEach(x=>console.log(x)))"), 25) {
+                        if (PackageSelection.npmVersion.matches(it)) output.add(it)
+                    }
+                }
+                output.distinct().take(35)
+            }
+        }
 
     private fun verifyMaintenanceIdle() {
         check(!ProtocolRuntime.get(app).state.value.let { it.busy || it.running }) {
@@ -475,15 +545,18 @@ class RuntimeManager private constructor(context: Context) {
         installJob?.cancel(); downloadCall?.cancel(); task?.destroy()
     }
 
-    suspend fun start() = withContext(Dispatchers.IO) {
-        operations.withLock {
+    suspend fun start(importShared: Boolean = true) = withContext(Dispatchers.IO) {
+        val owned = operations.withLock {
             if (bot != null) return@withContext
             try {
                 check(installedOnDisk()) { "请先安装运行环境" }; verifyNative()
-                check(!InteractiveTerminal.get(app).state.value.running) { "启动前请先结束交互终端，以便安全导入共享文件" }
-                mutable.update { it.copy(busy = workspace.selectedTree() != null, error = null, phase = "正在导入共享工作区") }
-                importWorkspace()
-                mutable.update { it.copy(busy = true, phase = "正在启动机器人") }
+                if (importShared) {
+                    check(!InteractiveTerminal.get(app).state.value.running) { "启动前请先结束交互终端，以便安全导入共享文件" }
+                    mutable.update { it.copy(busy = true, starting = true, error = null, phase = "正在导入共享工作区") }
+                    importWorkspace()
+                }
+                currentCoroutineContext().ensureActive()
+                mutable.update { it.copy(busy = true, starting = true, error = null, phase = "正在启动机器人") }
                 val heap = mutable.value.heapMb
                 LocalFrameworkBridge.prepare(app)
                 val process = guestProcess("""
@@ -497,20 +570,23 @@ class RuntimeManager private constructor(context: Context) {
                     node . start
                 """.trimIndent()).start()
                 bot = process
-                mutable.update { it.copy(running = true, busy = false, phase = "进程运行中",
+                mutable.update { it.copy(running = true, busy = false, starting = false, phase = "进程运行中",
                     startedAtElapsedMs = android.os.SystemClock.elapsedRealtime()) }
                 log("JiuLi 进程已启动，账号是否在线以协议连接和日志为准。")
+                process
             } catch (cancelled: CancellationException) {
-                mutable.update { it.copy(busy = false, running = bot != null, phase = if (bot != null) "进程运行中" else "启动已取消") }
+                mutable.update { it.copy(busy = false, starting = false, running = bot != null,
+                    phase = if (bot != null) "进程运行中" else "启动已取消") }
                 throw cancelled
             } catch (e: Exception) {
-                mutable.update { it.copy(busy = false, running = false, phase = "启动失败", error = e.message) }; log("启动失败：${e.message}")
+                mutable.update { it.copy(busy = false, starting = false, running = false, phase = "启动失败", error = e.message) }
+                log("启动失败：${e.message}")
+                return@withContext
             }
         }
-        val owned = bot ?: return@withContext
         try {
             try {
-                owned.inputStream.bufferedReader().useLines { lines -> lines.forEach(::log) }
+                owned.inputStream.reader().use { it.forEachBoundedLine(4096, ::log) }
             } catch (failure: java.io.IOException) {
                 // Process.destroy() closes stdout on Android. Stopping from another coroutine is
                 // an expected EOF, not an uncaught exception that should kill the entire app.
@@ -550,15 +626,20 @@ class RuntimeManager private constructor(context: Context) {
         } finally { terminate(owned) }
     }
 
-    suspend fun stop() = withContext(Dispatchers.IO) {
+    suspend fun stop(force: Boolean = false) = withContext(Dispatchers.IO) {
         operations.withLock {
             val owned = bot ?: return@withLock
             try {
-                bot = null; terminate(owned)
-                mutable.update { it.copy(running = false, startedAtElapsedMs = 0, busy = true, phase = "正在保存共享工作区") }
-                log("已停止 JiuLi 及其子进程")
-                exportWorkspaceSafely("机器人已停止，但共享工作区导出失败")
-            } finally { mutable.update { it.copy(running = false, startedAtElapsedMs = 0, phase = "已停止", busy = false) } }
+                mutable.update { it.copy(busy = true, phase = if (force) "正在强制停止" else "正在停止") }
+                bot = null
+                terminate(owned)
+                log(if (force) "已强制结束 JiuLi 进程树，跳过导出共享文件" else "已停止 JiuLi 及其子进程")
+                if (!force) {
+                    mutable.update { it.copy(running = false, startedAtElapsedMs = 0, phase = "正在保存共享工作区") }
+                    exportWorkspaceSafely("机器人已停止，但共享工作区导出失败")
+                }
+            } finally { mutable.update { it.copy(running = false, startedAtElapsedMs = 0,
+                phase = if (force) "已强制停止" else "已停止", busy = false) } }
         }
     }
 
@@ -670,9 +751,11 @@ class RuntimeManager private constructor(context: Context) {
                 "Acquire::https::Timeout \"20\";\nAcquire::http::Timeout \"20\";\nAcquire::Languages \"none\";\n")
     }
 
-    private suspend fun installLinuxDependencies(options: LinuxInstallOptions, packages: String = BASE_LINUX_PACKAGES) {
-        val selected = prepareApt(options, packages)
-        runGuest("export DEBIAN_FRONTEND=noninteractive; $managedApt install -y --no-download --no-remove --no-install-recommends $packages", 1200)
+    private suspend fun installLinuxDependencies(options: LinuxInstallOptions, packages: String = BASE_LINUX_PACKAGES,
+                                                 allowDowngrade: Boolean = false) {
+        val arguments = if (allowDowngrade) "--allow-downgrades $packages" else packages
+        val selected = prepareApt(options, arguments)
+        runGuest("export DEBIAN_FRONTEND=noninteractive; $managedApt install -y --no-download --no-remove --no-install-recommends $arguments", 1200)
         activateAptSources(selected)
     }
 
@@ -831,7 +914,9 @@ class RuntimeManager private constructor(context: Context) {
         val timer = Timer(true)
         timer.schedule(object : TimerTask() { override fun run() { timedOut.set(true); terminate(process) } }, timeoutSeconds * 1000L)
         try {
-            process.inputStream.bufferedReader().useLines { lines -> lines.forEach { owner.ensureActive(); log(it); onLine(it) } }
+            process.inputStream.reader().use { reader ->
+                reader.forEachBoundedLine { line -> owner.ensureActive(); log(line); onLine(line) }
+            }
             val exit = process.waitFor()
             check(!timedOut.get()) { "执行超时，可重试当前安装步骤" }
             currentCoroutineContextCheck()

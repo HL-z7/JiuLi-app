@@ -2,6 +2,7 @@ package com.hlz7.jiuli.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -62,11 +63,15 @@ internal fun EnvironmentMaintenance(runtime: RuntimeManager, state: RuntimeState
     val idle = !state.busy && !state.running && !terminal && !protocol.busy && !protocol.running
     var confirmation by remember { mutableStateOf<EnvironmentAction?>(null) }
     var showMirrors by remember { mutableStateOf(false) }
+    var showProxy by remember { mutableStateOf(false) }
+    var showPackages by remember { mutableStateOf(false) }
+    val frameworkProxy = remember(context) { FrameworkUpdateProxy(context) }
+    var acceleration by remember { mutableStateOf(frameworkProxy.enabled) }
     var showReport by remember { mutableStateOf(false) }
     var chooseAfterUninstall by rememberSaveable { mutableStateOf(false) }
     var showActionsError by remember { mutableStateOf<String?>(null) }
-    fun dispatch(action: EnvironmentAction, options: LinuxInstallOptions? = null): Boolean = try {
-        RuntimeService.maintenance(context, action, options)
+    fun dispatch(action: EnvironmentAction, options: LinuxInstallOptions? = null, packages: List<String>? = null): Boolean = try {
+        RuntimeService.maintenance(context, action, options, packages)
         showActionsError = null
         true
     } catch (error: Exception) { showActionsError = error.message ?: "无法启动维护任务"; false }
@@ -92,7 +97,8 @@ internal fun EnvironmentMaintenance(runtime: RuntimeManager, state: RuntimeState
         showActionsError?.let { ErrorNotice(it) }
         if (state.installed) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MaintenanceTile(Icons.Rounded.SystemUpdate, "框架更新", "拉取 release", idle, Modifier.weight(1f)) {
+                MaintenanceTile(Icons.Rounded.SystemUpdate, "框架更新", if (acceleration) "代理已启用 · 长按配置" else "拉取 release · 长按配置",
+                    idle, Modifier.weight(1f), longClick = { showProxy = true }) {
                     confirmation = EnvironmentAction.UPDATE_FRAMEWORK
                 }
                 MaintenanceTile(Icons.Rounded.SwapHoriz, "快捷换源", "官方或国内镜像", idle, Modifier.weight(1f)) {
@@ -104,7 +110,7 @@ internal fun EnvironmentMaintenance(runtime: RuntimeManager, state: RuntimeState
                     dispatch(EnvironmentAction.CHECK_PACKAGES)
                 }
                 MaintenanceTile(Icons.Rounded.Build, "基础依赖", "Git、Python、Redis", idle, Modifier.weight(1f)) {
-                    confirmation = EnvironmentAction.INSTALL_BASE
+                    showPackages = true
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -122,6 +128,10 @@ internal fun EnvironmentMaintenance(runtime: RuntimeManager, state: RuntimeState
             Text(if (state.removalPending) "继续卸载" else "卸载 / 切换系统")
         }
     }
+    if (showProxy) FrameworkProxyDialog(frameworkProxy, { acceleration = frameworkProxy.enabled }) { showProxy = false }
+    if (showPackages) MaintenancePackagesSheet(runtime, idle, install = { packages ->
+        if (dispatch(EnvironmentAction.INSTALL_BASE, packages = packages)) showPackages = false
+    }) { showPackages = false }
     if (showMirrors) {
         var options by remember { mutableStateOf(runtime.installOptions()) }
         var error by remember { mutableStateOf<String?>(null) }
@@ -156,6 +166,10 @@ internal fun EnvironmentMaintenance(runtime: RuntimeManager, state: RuntimeState
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(detail)
+                    if (action == EnvironmentAction.UPDATE_FRAMEWORK) TextButton({
+                        confirmation = null
+                        showProxy = true
+                    }) { Text("配置更新代理") }
                     if (uninstall) OutlinedButton({
                         chooseAfterUninstall = dispatch(action)
                         confirmation = null
@@ -178,10 +192,14 @@ internal fun EnvironmentMaintenance(runtime: RuntimeManager, state: RuntimeState
 }
 
 @Composable
-private fun MaintenanceTile(icon: ImageVector, title: String, detail: String, enabled: Boolean, modifier: Modifier, click: () -> Unit) {
-    Surface(onClick = click, enabled = enabled, modifier = modifier.heightIn(min = 92.dp),
+private fun MaintenanceTile(icon: ImageVector, title: String, detail: String, enabled: Boolean, modifier: Modifier,
+                            longClick: (() -> Unit)? = null, click: () -> Unit) {
+    Surface(modifier = modifier.heightIn(min = 92.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow, shape = RoundedCornerShape(18.dp), border = surfaceOutline()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(Modifier.fillMaxWidth().combinedClickable(enabled = enabled || longClick != null,
+            onClick = { if (enabled) click() else longClick?.invoke() }, onLongClick = longClick,
+            onLongClickLabel = if (longClick != null) "配置更新代理" else null).padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
             Text(title, style = MaterialTheme.typography.titleSmall)
             Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

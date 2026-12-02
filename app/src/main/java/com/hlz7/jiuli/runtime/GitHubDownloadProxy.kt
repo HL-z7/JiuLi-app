@@ -24,6 +24,32 @@ internal class GitHubDownloadProxy(context: Context) {
         if (enabled) githubProxyRoute(url, address, git) else null
 }
 
+internal class FrameworkUpdateProxy(context: Context) {
+    private val app = context.applicationContext
+    private val settings = app.getSharedPreferences("framework-update-proxy", Context.MODE_PRIVATE)
+    val enabled get() = settings.getBoolean("enabled", false)
+    val custom get() = settings.getString("url", "").orEmpty()
+    val default get() = AppUpdates.preferences(app).downloadProxy().ifBlank { AppUpdates.DEFAULT_PROXY }
+    fun save(enabled: Boolean, address: String) {
+        val value = address.trim()
+        val selected = value.ifBlank { default }
+        if (enabled || value.isNotBlank()) require(frameworkProxyRoute(OFFICIAL_FRAMEWORK_REPO, selected) != null) {
+            "请填写支持 Git 的 HTTPS 代理（前缀或路径模板），不能使用查询参数"
+        }
+        settings.edit().putBoolean("enabled", enabled).putString("url", value).apply()
+    }
+    fun route(origin: String): String? = if (enabled) frameworkProxyRoute(origin, custom.ifBlank { default }) else null
+}
+
+private const val OFFICIAL_FRAMEWORK_REPO = "https://github.com/HL-z7/JiuLi.git"
+
+internal fun frameworkProxyRoute(origin: String, proxy: String): String? {
+    val uri = runCatching { URI(origin) }.getOrNull() ?: return null
+    val path = uri.path?.trimEnd('/')?.removeSuffix(".git") ?: return null
+    if (!path.equals("/HL-z7/JiuLi", true) || !uri.host.equals("github.com", true)) return null
+    return githubProxyRoute(origin, proxy, git = true)
+}
+
 internal fun githubProxyRoute(url: String, proxy: String, git: Boolean = false): String? {
     val origin = runCatching { URI(url) }.getOrNull() ?: return null
     if (origin.scheme != "https" || origin.port !in setOf(-1, 443) || origin.rawUserInfo != null ||

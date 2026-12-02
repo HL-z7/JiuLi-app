@@ -25,6 +25,7 @@ class RuntimeService : Service() {
     @Volatile private var generation = 0
     private val channel = "jiuli-runtime"
     private var keepJob: Job? = null
+    private var frameworkJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -43,6 +44,27 @@ class RuntimeService : Service() {
                 val owned = ++generation
                 scope.launch { manager.stop(); finishOperation(owned) }
             }
+            ACTION_FORCE_STOP, ACTION_FORCE_RESTART -> {
+                val restart = intent.action == ACTION_FORCE_RESTART
+                startForeground(NOTIFICATION_ID, notification(if (restart) "正在强制重启 JiuLi" else "正在强制停止 JiuLi"))
+                val state = manager.state.value
+                if (state.busy && !state.starting || !state.installed) {
+                    monitorWork()
+                    return START_NOT_STICKY
+                }
+                val previous = frameworkJob
+                operating = true
+                val owned = ++generation
+                monitorWork()
+                frameworkJob = scope.launch {
+                    try {
+                        if (owned != generation) return@launch
+                        if (!state.running) previous?.cancel()
+                        manager.stop(force = true)
+                        if (restart && owned == generation) manager.start(importShared = false)
+                    } finally { finishOperation(owned) }
+                }
+            }
             ACTION_CANCEL -> manager.cancelInstall()
             ACTION_MAINTENANCE -> {
                 val action = EnvironmentAction.entries.firstOrNull { it.name == intent.getStringExtra("operation") }
@@ -58,7 +80,7 @@ class RuntimeService : Service() {
                 val owned = ++generation
                 monitorWork()
                 scope.launch {
-                    try { manager.maintain(action, options) }
+                    try { manager.maintain(action, options, intent.getStringArrayListExtra("packages")) }
                     finally { finishOperation(owned) }
                 }
             }
@@ -69,12 +91,15 @@ class RuntimeService : Service() {
                 val owned = ++generation
                 startForeground(NOTIFICATION_ID, notification(if (intent.action == ACTION_INSTALL) "正在安装运行环境" else "JiuLi 进程运行中"))
                 monitorWork()
-                scope.launch {
+                val job = scope.launch {
                     try {
                         if (restart) manager.stop()
-                        if (intent.action == ACTION_INSTALL) manager.install() else manager.start()
+                        if (owned == generation) {
+                            if (intent.action == ACTION_INSTALL) manager.install() else manager.start()
+                        }
                     } finally { finishOperation(owned) }
                 }
+                if (intent.action != ACTION_INSTALL) frameworkJob = job
             }
             else -> stopSelfResult(startId)
         }
@@ -125,22 +150,26 @@ class RuntimeService : Service() {
         const val ACTION_START = "com.hlz7.jiuli.runtime.START"
         const val ACTION_RESTART = "com.hlz7.jiuli.runtime.RESTART"
         const val ACTION_STOP = "com.hlz7.jiuli.runtime.STOP"
+        const val ACTION_FORCE_STOP = "com.hlz7.jiuli.runtime.FORCE_STOP"
+        const val ACTION_FORCE_RESTART = "com.hlz7.jiuli.runtime.FORCE_RESTART"
         const val ACTION_CANCEL = "com.hlz7.jiuli.runtime.CANCEL"
         const val ACTION_KEEP = "com.hlz7.jiuli.runtime.KEEP"
         private const val ACTION_MAINTENANCE = "com.hlz7.jiuli.runtime.MAINTENANCE"
 
-        fun maintenance(context: Context, action: EnvironmentAction, options: LinuxInstallOptions? = null) {
+        fun maintenance(context: Context, action: EnvironmentAction, options: LinuxInstallOptions? = null, packages: List<String>? = null) {
             val intent = Intent(context, RuntimeService::class.java).setAction(ACTION_MAINTENANCE)
                 .putExtra("operation", action.name)
             if (options != null) intent.putExtra("mirror", options.mirror.name)
                 .putExtra("customPackages", options.customPackages).putExtra("customSecurity", options.customSecurity)
                 .putExtra("fallback", options.fallback)
+            if (packages != null) intent.putStringArrayListExtra("packages", ArrayList(packages))
             context.startForegroundService(intent)
         }
 
         fun request(context: Context, action: String) {
             val intent = Intent(context, RuntimeService::class.java).setAction(action)
-            if (action in setOf(ACTION_START, ACTION_INSTALL, ACTION_RESTART, ACTION_KEEP)) context.startForegroundService(intent)
+            if (action in setOf(ACTION_START, ACTION_INSTALL, ACTION_RESTART, ACTION_FORCE_STOP, ACTION_FORCE_RESTART, ACTION_KEEP))
+                context.startForegroundService(intent)
             else context.startService(intent)
         }
     }

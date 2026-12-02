@@ -41,6 +41,14 @@ class DownloadSecurityTest {
             assertThrows(IllegalArgumentException::class.java) { GitHubSources.repository(it) }
         }
     }
+    @Test fun frameworkProxyAcceptsOnlyTheOfficialPublicGitHubRepository() {
+        val origin = "https://github.com/HL-z7/JiuLi.git"
+        val proxy = "https://proxy.invalid/"
+        assertEquals(proxy + origin, frameworkProxyRoute(origin, proxy))
+        assertNull(frameworkProxyRoute(origin, "https://proxy.invalid/?url={encodedUrl}"))
+        assertNull(frameworkProxyRoute("https://github.com/HL-z7/Private.git", proxy))
+        assertNull(frameworkProxyRoute("https://x:y@github.com/HL-z7/JiuLi.git", proxy))
+    }
     @Test fun logRedactionRemovesCredentialsAndRetainsUsefulErrors() {
         val text = LogRedactor.clean("ERROR Authorization: Bearer abcdefg access_token=secret123 https://user:pass@example.org/path")
         assertFalse(text, text.contains("abcdefg"))

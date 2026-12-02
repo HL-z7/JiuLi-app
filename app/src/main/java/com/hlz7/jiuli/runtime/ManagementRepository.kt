@@ -371,13 +371,45 @@ class LocalManagement(context: Context) {
                 record.writeText(previous)
                 val branch = if (id == "framework") "release" else shell("cd ${quote(path)}; git symbolic-ref --short HEAD 2>/dev/null || git symbolic-ref --short refs/remotes/origin/HEAD | sed 's@^origin/@@'", 20).trim()
                 require(branch.matches(Regex("[A-Za-z0-9_./-]+")) && !branch.startsWith("-") && !branch.contains(".."))
-                shell("set -e; cd ${quote(path)}; $clean git fetch origin ${quote(branch)}; git merge --ff-only FETCH_HEAD", 180)
+                if (id == "framework") updateFrameworkBranch(path, clean, branch)
+                else shell("set -e; cd ${quote(path)}; $clean git fetch origin ${quote(branch)}; git merge --ff-only FETCH_HEAD", 180)
             }.let { result ->
                 // Installed packages belong to the chosen revision. No plugin install scripts run implicitly.
                 if (id == "framework") shell("cd /root/jiuli && pnpm install --prod --ignore-scripts", 300)
                 "$result\n完成。更新前提交保留，可从本机检查点回退。"
             }
         }
+    }
+
+    private suspend fun updateFrameworkBranch(path: String, clean: String, branch: String): String {
+        val prefix = "set -e; cd ${quote(path)}; $clean"
+        val ref = "refs/heads/$branch"
+        val origin = shell("${prefix}git remote get-url origin", 15).trim()
+        val route = runCatching { FrameworkUpdateProxy(app).route(origin) }.getOrNull()
+        var proxyUsed = false
+        if (route != null) {
+            try {
+                // A proxy can speed up the pack download, but GitHub's direct HTTPS ref
+                // provides the expected commit. Never merge a ref chosen by the proxy.
+                val expected = try { GitHubSources.frameworkReleaseHead() }
+                catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch (_: Exception) {
+                    shell("${prefix}GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code origin ${quote(ref)}", 18)
+                        .trim().substringBefore('\t')
+                }
+                require(expected.matches(Regex("[a-f0-9]{40,64}"))) { "无法验证 GitHub release 提交" }
+                shell("${prefix}GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false git -c credential.helper= -c http.extraHeader= " +
+                    "-c http.followRedirects=false -c fetch.fsckObjects=true fetch --no-tags ${quote(route)} ${quote(ref)}", 120)
+                val actual = shell("${prefix}git rev-parse FETCH_HEAD", 15).trim()
+                check(actual == expected) { "代理返回的提交与 GitHub 不一致" }
+                proxyUsed = true
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { /* Re-fetch from the original remote before merging. */ }
+        }
+        if (!proxyUsed) shell("${prefix}git fetch origin ${quote(branch)}", 180)
+        val result = shell("${prefix}git merge --ff-only FETCH_HEAD", 60)
+        return (if (proxyUsed) "已通过代理下载并核对 GitHub 提交。\n"
+            else if (route != null) "代理不可用或提交校验失败，已通过源站更新。\n" else "") + result
     }
 
     suspend fun databaseFiles(): List<String> = withContext(Dispatchers.IO) {

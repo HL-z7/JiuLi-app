@@ -5,7 +5,7 @@ import "@xterm/xterm/css/xterm.css";
 const initial = JSON.parse(JiuLi.initial());
 const terminal = new Terminal({
   cursorBlink: true,
-  scrollback: 3000,
+  scrollback: 6000,
   fontSize: initial.fontSize || 14,
   fontFamily: "monospace",
   allowProposedApi: false,
@@ -24,7 +24,6 @@ function setAppearance(background, dark) {
   }
 }
 setAppearance(initial.background || (initial.dark ? "#000000" : "#F8FAFC"), initial.dark);
-terminal.options.scrollback = 10000;
 const root = document.getElementById("root");
 const fit = new FitAddon();
 terminal.loadAddon(fit);
@@ -59,12 +58,20 @@ root.addEventListener("touchmove", e => {
   if (!frame) frame = requestAnimationFrame(() => {
     terminal.scrollLines(pendingLines); pendingLines = 0; frame = 0;
   });
-  e.preventDefault();
+  if (e.cancelable) e.preventDefault();
 }, { passive: false });
 root.addEventListener("touchend", () => { touchY = null; });
 root.addEventListener("touchcancel", () => { touchY = null; });
-const text = () => Array.from({ length: terminal.buffer.active.length }, (_, i) =>
-  terminal.buffer.active.getLine(i)?.translateToString(true) || "").join("\n");
+const text = () => {
+  const buffer = terminal.buffer.active, lines = [];
+  const maxSelection = 512000;
+  let length = 0;
+  for (let i = buffer.length - 1; i >= 0 && length < maxSelection; i--) {
+    const line = buffer.getLine(i)?.translateToString(true) || "";
+    lines.push(line); length += line.length + 1;
+  }
+  return lines.reverse().join("\n").slice(-maxSelection);
+};
 function selectionMode(enabled) {
   copying = enabled; copyView.hidden = !enabled; root.style.visibility = enabled ? "hidden" : "";
   if (enabled) {
@@ -116,16 +123,16 @@ function highlightLine(line) {
   const match = logColors.find(([, pattern]) => pattern.test(body));
   return match ? "\x1b[" + match[0] + "m" + body + "\x1b[39m" + line.slice(body.length) : line;
 }
-let writing = false;
-setInterval(() => {
-  if (document.hidden || writing) return;
+function poll() {
+  if (document.hidden) { setTimeout(poll, 300); return; }
   const update = JSON.parse(JiuLi.output());
+  const delay = update.more ? 16 : update.data ? 45 : 100;
   if (update.reset) {
     terminal.reset(); remainderLine = ""; continued = false; nativeStyle = false;
   }
   const packet = remainderLine + (update.data || "");
   remainderLine = "";
-  if (!packet) return;
+  if (!packet) { setTimeout(poll, delay); return; }
   const lines = packet.split("\n");
   const tail = lines.pop();
   let output = "";
@@ -142,8 +149,7 @@ setInterval(() => {
       output += tail;
     }
   }
-  if (output) {
-    writing = true;
-    terminal.write(output, () => { writing = false; });
-  }
-}, 80);
+  if (output) terminal.write(output, () => setTimeout(poll, delay));
+  else setTimeout(poll, delay);
+}
+setTimeout(poll, 0);
