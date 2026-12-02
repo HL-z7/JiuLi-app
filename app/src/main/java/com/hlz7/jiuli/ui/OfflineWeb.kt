@@ -50,6 +50,11 @@ internal fun offlineWeb(context: Context, script: String, dark: Boolean, bridge:
         }
         importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         settings.saveFormData = false
+        if (script == "terminal") {
+            settings.textZoom = 100 // Compose applies the Android scaled text size.
+            isFocusable = false
+            isFocusableInTouchMode = false
+        }
         settings.javaScriptEnabled = true
         settings.setSupportZoom(false)
         settings.builtInZoomControls = false

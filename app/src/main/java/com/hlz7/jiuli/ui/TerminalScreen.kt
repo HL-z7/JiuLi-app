@@ -21,9 +21,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -56,6 +62,13 @@ fun TerminalScreen(modifier: Modifier = Modifier) {
     val console = remember(context) { ConsolePreferences.get(context) }
     val consoleStyle by console.style.collectAsStateWithLifecycle()
     val fontSize = consoleStyle.terminalSize ?: defaultSize
+    val density = LocalDensity.current
+    val keyboard = WindowInsets.ime.getBottom(density) > 0
+    val visibleFontSize = if (keyboard) fontSize.coerceAtLeast(14) else fontSize
+    // WebView's CSS pixel is one dp. Convert Compose's actual scaled text size once.
+    val terminalCssSize = with(density) { visibleFontSize.sp.toPx() / density.density }.coerceIn(8f, 64f)
+    val navigationBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val floatingNavigation = (LocalNavigationClearance.current - navigationBottom).coerceAtLeast(0.dp)
     val background = Color(consoleStyle.terminalColor.toInt())
     val dark = background.luminance() < .179f
     val backgroundHex = "#%06X".format(consoleStyle.terminalColor and 0xFFFFFF)
@@ -72,7 +85,6 @@ fun TerminalScreen(modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
     var pluginManager by remember { mutableStateOf(false) }
     var colorDialog by remember { mutableStateOf(false) }
-    var terminalMenu by remember { mutableStateOf(false) }
     var rendererLost by remember { mutableStateOf(false) }
     val acceptsInput = state.running && !state.opening && !state.closing
     LaunchedEffect(state.opening, state.running) { if (state.running && !state.opening) error = null }
@@ -85,101 +97,147 @@ fun TerminalScreen(modifier: Modifier = Modifier) {
         commandIndex = commands.size
         input = ""
     }
-    Column(modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            val label = if (state.closing) "保存与同步中" else if (state.opening) "准备会话中" else if (state.running) "PTY 已连接" else "会话已停止"
-            AnimatedContent(label, label = "terminal-status") { StatusPill(it, active = it == "PTY 已连接") }
-            Spacer(Modifier.weight(1f))
-            IconButton(onClick = { selecting = !selecting; web?.evaluateJavascript("window.JiuLiTerminal?.selectionMode($selecting)", null) }) {
-                Icon(Icons.Rounded.ContentCopy, if (selecting) "返回终端输入" else "选择终端文字")
+    fun toggleSelection() {
+        selecting = !selecting
+        web?.evaluateJavascript("window.JiuLiTerminal?.selectionMode($selecting)", null)
+    }
+    fun openHistory() {
+        scope.launch {
+            try { records = withContext(Dispatchers.IO) { terminal.history.list() }; historyOpen = true }
+            catch (failure: Exception) { error = failure.message }
+        }
+    }
+    fun changeSession() {
+        try {
+            error = null
+            if (state.running) terminal.stop() else {
+                selecting = false; notice = null
+                web?.evaluateJavascript("window.JiuLiTerminal?.selectionMode(false)", null)
+                terminal.start()
             }
-            Box {
-                IconButton(onClick = { terminalMenu = true }) { Icon(Icons.Rounded.MoreVert, "终端工具") }
-                DropdownMenu(expanded = terminalMenu, onDismissRequest = { terminalMenu = false }) {
-                    DropdownMenuItem(text = { Text("终端背景") }, leadingIcon = { Icon(Icons.Rounded.Palette, null) },
-                        onClick = { terminalMenu = false; colorDialog = true })
-                    DropdownMenuItem(text = { Text("清空终端显示") }, leadingIcon = { Icon(Icons.Rounded.ClearAll, null) },
-                        onClick = { terminalMenu = false; selecting = false
-                            web?.evaluateJavascript("window.JiuLiTerminal?.selectionMode(false)", null)
-                            terminal.clear()
-                        })
-                    DropdownMenuItem(text = { Text("同步共享目录") }, onClick = {
-                        terminalMenu = false; scope.launch { RuntimeManager.get(context).syncWorkspace() }
-                    }, enabled = !state.running && !state.closing)
-                    DropdownMenuItem(text = { Text("插件安装与更新") }, onClick = { terminalMenu = false; pluginManager = true })
-                }
-            }
-            IconButton(onClick = { scope.launch {
-                try { records = withContext(Dispatchers.IO) { terminal.history.list() }; historyOpen = true }
-                catch (failure: Exception) { error = failure.message }
-            } }) { Icon(Icons.Rounded.History, "终端历史会话") }
-            FilledTonalButton(enabled = !state.closing, onClick = {
-                try {
-                    error = null
-                    if (state.running) terminal.stop() else {
-                        selecting = false; notice = null
-                        web?.evaluateJavascript("window.JiuLiTerminal?.selectionMode(false)", null)
-                        terminal.start()
+        } catch (failure: Exception) { error = failure.message }
+    }
+    val tools = buildList {
+        add(TerminalTool(if (state.running) "结束会话" else "新建会话", !state.closing) { changeSession() })
+        add(TerminalTool("终端历史会话") { openHistory() })
+        add(TerminalTool(if (selecting) "返回终端输入" else "选择终端文字") { toggleSelection() })
+        if (selecting) {
+            add(TerminalTool("复制选中") { web?.evaluateJavascript("window.JiuLiTerminal?.copySelection()", null) })
+            add(TerminalTool("全选终端输出") { web?.evaluateJavascript("window.JiuLiTerminal?.selectAll()", null) })
+        }
+        add(TerminalTool("放大终端字号", visibleFontSize < 28) { console.terminalSize(visibleFontSize + 1) })
+        add(TerminalTool("缩小终端字号", visibleFontSize > (if (keyboard) 14 else 8)) {
+            console.terminalSize(visibleFontSize - 1)
+        })
+        add(TerminalTool("回到底部") { web?.evaluateJavascript("window.JiuLiTerminal?.bottom()", null) })
+        add(TerminalTool("终端背景") { colorDialog = true })
+        add(TerminalTool("清空终端显示") {
+            selecting = false
+            web?.evaluateJavascript("window.JiuLiTerminal?.selectionMode(false)", null)
+            terminal.clear()
+        })
+        add(TerminalTool("同步共享目录", !state.running && !state.closing) {
+            scope.launch { RuntimeManager.get(context).syncWorkspace() }
+        })
+        add(TerminalTool("插件安装与更新") { pluginManager = true })
+    }
+    BoxWithConstraints(modifier.fillMaxSize()
+        .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars).only(WindowInsetsSides.Bottom))
+        .padding(bottom = floatingNavigation)) {
+        val compact = keyboard || maxHeight < 400.dp
+        val showKeys = maxHeight >= 200.dp
+        Scaffold(
+            containerColor = Color.Transparent,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            bottomBar = {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 3.dp)) {
+                    if (showKeys) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+                            listOf("Ctrl+C" to "\u0003", "Tab" to "\t", "↑" to "\u001b[A", "↓" to "\u001b[B",
+                                "←" to "\u001b[D", "→" to "\u001b[C", "Ctrl+D" to "\u0004").forEach { (name, data) ->
+                                TerminalKey(name, acceptsInput) { write(data) }
+                            }
+                            TerminalKey("历史输入", commands.isNotEmpty() && acceptsInput) {
+                                commandIndex = (commandIndex - 1).coerceAtLeast(0)
+                                input = commands[commandIndex]
+                            }
+                        }
+                        if (compact) TerminalToolsButton(tools)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        if (!showKeys && compact) TerminalToolsButton(tools)
+                        TerminalCommandInput(input, { input = it }, acceptsInput, Modifier.weight(1f)) { send() }
+                        FilledIconButton(onClick = { send() }, enabled = acceptsInput, modifier = Modifier.size(46.dp)) {
+                            Icon(Icons.Rounded.KeyboardReturn, "发送到当前终端")
+                        }
                     }
                 }
-                catch (failure: Exception) { error = failure.message }
-            }) { Text(if (state.running) "结束会话" else "新建会话") }
-        }
-        (error ?: state.error)?.let { ErrorNotice(it, Modifier.padding(horizontal = 14.dp)) }
-        AnimatedVisibility(notice != null || state.notice != null) {
-            Text(notice ?: state.notice.orEmpty(), Modifier.padding(horizontal = 14.dp), style = MaterialTheme.typography.labelSmall)
-        }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { console.terminalSize(fontSize - 1) }) { Text("A−") }
-            Text("$fontSize sp", style = MaterialTheme.typography.labelSmall)
-            TextButton(onClick = { console.terminalSize(fontSize + 1) }) { Text("A+") }
-            TextButton(onClick = { console.terminalSize(14) }) { Text("重置") }
-            IconButton(onClick = { colorDialog = true }) { Icon(Icons.Rounded.Palette, "自定义终端背景") }
-            if (selecting) {
-                TextButton(onClick = { web?.evaluateJavascript("window.JiuLiTerminal?.copySelection()", null) }) { Text("复制选中") }
-                TextButton(onClick = { web?.evaluateJavascript("window.JiuLiTerminal?.selectAll()", null) }) { Text("全选") }
-            }
-            TextButton(onClick = { web?.evaluateJavascript("window.JiuLiTerminal?.bottom()", null) }) { Text("回到底部") }
-        }
-        Surface(Modifier.weight(1f).fillMaxWidth(), shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
-            color = background, border = surfaceOutline()) {
-                if (rendererLost) Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("终端渲染已断开，后台会话和输出仍保留。", color = if (dark) Color.White else Color.Black)
-                    Button({ rendererLost = false; selecting = false; error = null }) { Text("恢复终端画面") }
-                } else AndroidView(factory = {
-                    offlineWeb(it, "terminal", dark, TerminalBridge(terminal, console, fontSize,
-                        { text -> error = text }, { text -> notice = text }, { text ->
-                            context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("终端选中内容", text.take(200_000)))
-                            notice = if (text.length > 200_000) "已复制前 200000 个字符；选中内容过长，请分段复制"
-                                else "已复制选中的终端内容"
-                        }, { rendererLost = true }), backgroundHex).also { web = it }
-                }, update = {
-                    val appearance = Triple(fontSize, backgroundHex, dark)
-                    if (it.tag != appearance) {
+            },
+        ) { insets ->
+            Column(Modifier.fillMaxSize().padding(insets).consumeWindowInsets(insets).clipToBounds(),
+                verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 8.dp)) {
+                if (!compact) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val label = if (state.closing) "保存与同步中" else if (state.opening) "准备会话中"
+                        else if (state.running) "PTY 已连接" else "会话已停止"
+                    AnimatedContent(label, label = "terminal-status") { StatusPill(it, active = it == "PTY 已连接") }
+                    Spacer(Modifier.weight(1f))
+                    IconButton(onClick = { toggleSelection() }) {
+                        Icon(Icons.Rounded.ContentCopy, if (selecting) "返回终端输入" else "选择终端文字")
+                    }
+                    TerminalToolsButton(tools)
+                    IconButton(onClick = { openHistory() }) { Icon(Icons.Rounded.History, "终端历史会话") }
+                    FilledTonalButton(enabled = !state.closing, onClick = { changeSession() }, contentPadding = PaddingValues(horizontal = 10.dp)) {
+                        Text(if (state.running) "结束会话" else "新建会话", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                val errorText = error ?: state.error
+                if (errorText != null) Text(errorText, Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.error, maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis)
+                if (!compact && errorText == null) AnimatedVisibility(notice != null || state.notice != null) {
+                    Text(notice ?: state.notice.orEmpty(), Modifier.padding(horizontal = 12.dp),
+                        style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                if (!compact) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { console.terminalSize(fontSize - 1) }) { Text("A−") }
+                    Text("$fontSize sp", style = MaterialTheme.typography.labelSmall)
+                    TextButton(onClick = { console.terminalSize(fontSize + 1) }) { Text("A+") }
+                    TextButton(onClick = { console.terminalSize(14) }) { Text("重置") }
+                    IconButton(onClick = { colorDialog = true }) { Icon(Icons.Rounded.Palette, "自定义终端背景") }
+                    if (selecting) {
+                        TextButton(onClick = { web?.evaluateJavascript("window.JiuLiTerminal?.copySelection()", null) }) { Text("复制选中") }
+                        TextButton(onClick = { web?.evaluateJavascript("window.JiuLiTerminal?.selectAll()", null) }) { Text("全选") }
+                    }
+                    TextButton(onClick = { web?.evaluateJavascript("window.JiuLiTerminal?.bottom()", null) }) { Text("回到底部") }
+                }
+                Surface(Modifier.weight(1f).fillMaxWidth().clipToBounds(),
+                    shape = MaterialTheme.shapes.large, color = background, border = surfaceOutline()) {
+                    if (rendererLost) Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("终端渲染已断开，后台会话和输出仍保留。", color = if (dark) Color.White else Color.Black)
+                        Button({ rendererLost = false; selecting = false; error = null }) { Text("恢复终端画面") }
+                    } else AndroidView(factory = {
+                        offlineWeb(it, "terminal", dark, TerminalBridge(terminal, console, terminalCssSize,
+                            { text -> error = text }, { text -> notice = text }, { text ->
+                                context.getSystemService(ClipboardManager::class.java)
+                                    .setPrimaryClip(ClipData.newPlainText("终端选中内容", text.take(200_000)))
+                                notice = if (text.length > 200_000) "已复制前 200000 个字符；选中内容过长，请分段复制"
+                                    else "已复制选中的终端内容"
+                            }, { rendererLost = true }), backgroundHex).also { web = it }
+                    }, update = {
+                        val appearance = Triple(terminalCssSize, backgroundHex, dark)
+                        val previous = it.tag as? Triple<*, *, *>
+                        if (previous?.first != terminalCssSize) {
+                            it.evaluateJavascript("window.JiuLiTerminal?.setFontSize($terminalCssSize)", null)
+                        }
+                        if (previous?.second != backgroundHex || previous.third != dark) {
+                            it.setBackgroundColor(android.graphics.Color.parseColor(backgroundHex))
+                            it.evaluateJavascript("window.JiuLiTerminal?.setAppearance('$backgroundHex',$dark)", null)
+                        }
                         it.tag = appearance
-                        it.setBackgroundColor(android.graphics.Color.parseColor(backgroundHex))
-                        it.evaluateJavascript("window.JiuLiTerminal?.setFontSize($fontSize);window.JiuLiTerminal?.setAppearance('$backgroundHex',$dark)", null)
-                    }
-                }, onRelease = { it.removeJavascriptInterface("JiuLi"); it.destroy(); if (web === it) web = null },
-                    modifier = Modifier.fillMaxSize())
-        }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            listOf("Ctrl+C" to "\u0003", "Tab" to "\t", "↑" to "\u001b[A", "↓" to "\u001b[B",
-                "←" to "\u001b[D", "→" to "\u001b[C", "Ctrl+D" to "\u0004").forEach { (name, data) ->
-                TextButton(onClick = { write(data) }, enabled = acceptsInput) { Text(name) }
-            }
-            TextButton(onClick = {
-                if (commands.isNotEmpty()) { commandIndex = (commandIndex - 1).coerceAtLeast(0); input = commands[commandIndex] }
-            }) { Text("历史输入") }
-        }
-        Row(Modifier.fillMaxWidth().imePadding().padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
-            OutlinedTextField(input, { input = it }, Modifier.weight(1f), singleLine = true, enabled = acceptsInput,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send), keyboardActions = KeyboardActions(onSend = { send() }),
-                shape = MaterialTheme.shapes.large, placeholder = { Text("输入文本或命令，发送后回车") })
-            FilledIconButton(onClick = ::send, enabled = acceptsInput) {
-                Icon(Icons.Rounded.KeyboardReturn, "发送到当前终端")
+                    }, onRelease = { it.removeJavascriptInterface("JiuLi"); it.destroy(); if (web === it) web = null },
+                        modifier = Modifier.fillMaxSize().clipToBounds())
+                }
             }
         }
     }
@@ -227,7 +285,49 @@ fun TerminalScreen(modifier: Modifier = Modifier) {
         ManagementTab.PLUGINS) { pluginManager = false }
 }
 
-private class TerminalBridge(private val terminal: InteractiveTerminal, private val console: ConsolePreferences, private val fontSize: Int,
+private data class TerminalTool(val label: String, val enabled: Boolean = true, val run: () -> Unit)
+
+@Composable
+private fun TerminalToolsButton(actions: List<TerminalTool>) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { expanded = true }) { Icon(Icons.Rounded.MoreVert, "终端工具") }
+        DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+            for (item in actions) DropdownMenuItem(text = { Text(item.label) }, enabled = item.enabled, onClick = {
+                expanded = false
+                item.run()
+            })
+        }
+    }
+}
+
+@Composable
+private fun TerminalKey(label: String, enabled: Boolean, click: () -> Unit) {
+    TextButton(click, modifier = Modifier.height(40.dp), enabled = enabled, contentPadding = PaddingValues(horizontal = 9.dp)) {
+        Text(label, maxLines = 1)
+    }
+}
+
+@Composable
+private fun TerminalCommandInput(value: String, change: (String) -> Unit, enabled: Boolean, modifier: Modifier, send: () -> Unit) {
+    Surface(modifier, shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surface,
+        border = surfaceOutline()) {
+        BasicTextField(value, change, Modifier.fillMaxWidth().heightIn(min = 46.dp), singleLine = true, enabled = enabled,
+            textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false,
+                imeAction = ImeAction.Send), keyboardActions = KeyboardActions(onSend = { send() }),
+            decorationBox = { field ->
+                Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), contentAlignment = Alignment.CenterStart) {
+                    if (value.isEmpty()) Text(if (enabled) "输入文本或命令" else "新建会话后可输入",
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    field()
+                }
+            })
+    }
+}
+
+private class TerminalBridge(private val terminal: InteractiveTerminal, private val console: ConsolePreferences, private val fontSize: Float,
                              private val onError: (String) -> Unit, private val onNotice: (String) -> Unit,
                              private val onCopy: (String) -> Unit, private val onRendererLost: () -> Unit) : OfflineBridge {
     private val cursor = TerminalOutputCursor()
@@ -238,7 +338,7 @@ private class TerminalBridge(private val terminal: InteractiveTerminal, private 
         val background = style.terminalColor
         return JSONObject().put("dark", Color(background.toInt()).luminance() < .179f)
             .put("background", "#%06X".format(background and 0xFFFFFF))
-            .put("fontSize", style.terminalSize ?: fontSize).toString()
+            .put("fontSize", fontSize).toString()
     }
     @JavascriptInterface override fun failure(message: String) {
         Handler(Looper.getMainLooper()).post { onError("终端视图加载失败：${message.take(200)}") }
@@ -257,11 +357,6 @@ private class TerminalBridge(private val terminal: InteractiveTerminal, private 
             }
         }
         return JSONObject().put("reset", delta.reset).put("data", delta.data).put("more", delta.more).toString()
-    }
-    @JavascriptInterface fun input(text: String) {
-        try { terminal.write(text) } catch (failure: Exception) {
-            Handler(Looper.getMainLooper()).post { onError(failure.message ?: "终端输入失败") }
-        }
     }
     @JavascriptInterface fun resize(columns: Int, rows: Int) { terminal.resize(columns, rows) }
     @JavascriptInterface fun notice(text: String) { Handler(Looper.getMainLooper()).post { onNotice(text.take(300)) } }

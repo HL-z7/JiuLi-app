@@ -8,6 +8,7 @@ const terminal = new Terminal({
   scrollback: 6000,
   fontSize: initial.fontSize || 14,
   fontFamily: "monospace",
+  disableStdin: true, // The native command field is the sole keyboard target.
   allowProposedApi: false,
 });
 function setAppearance(background, dark) {
@@ -25,17 +26,26 @@ function setAppearance(background, dark) {
 }
 setAppearance(initial.background || (initial.dark ? "#000000" : "#F8FAFC"), initial.dark);
 const root = document.getElementById("root");
+root.style.padding = "6px"; // FitAddon must see the same padding on its first measurement.
 const fit = new FitAddon();
 terminal.loadAddon(fit);
 terminal.open(document.getElementById("root"));
-terminal.onData((data) => JiuLi.input(data));
 terminal.onResize(({ cols, rows }) => JiuLi.resize(cols, rows));
-const resize = () => { try { fit.fit(); } catch (_) {} };
-new ResizeObserver(resize).observe(document.getElementById("root"));
+let fitFrame = 0;
+function resize() {
+  if (fitFrame) return;
+  fitFrame = requestAnimationFrame(() => {
+    fitFrame = 0;
+    // The IME animation can leave this view temporarily hidden or at zero height.
+    if (root.clientWidth <= 12 || root.clientHeight <= 12) return;
+    fit.fit();
+  });
+}
+new ResizeObserver(resize).observe(root);
 resize();
 const style = document.createElement("style");
 style.textContent = `
-  #root {touch-action:none;padding:6px}
+  #root {touch-action:none}
   #terminal-copy {position:absolute;inset:0;margin:0;padding:12px;overflow:auto;white-space:pre-wrap;
     overflow-wrap:anywhere;font-family:monospace;line-height:1.45;touch-action:pan-y;user-select:text;
     -webkit-user-select:text;background:inherit;color:inherit}
@@ -82,11 +92,13 @@ function selectionMode(enabled) {
 window.JiuLiTerminal = {
   setAppearance,
   clear: () => terminal.clear(),
-  focus: () => terminal.focus(),
   text,
   setFontSize: size => {
-    terminal.options.fontSize = Math.max(8, Math.min(28, size));
-    copyView.style.fontSize = `${terminal.options.fontSize}px`; requestAnimationFrame(resize);
+    const next = Math.max(8, Math.min(64, size));
+    if (next === terminal.options.fontSize) return;
+    terminal.options.fontSize = next;
+    copyView.style.fontSize = `${next}px`;
+    resize();
   },
   selectionMode,
   copySelection: () => {
