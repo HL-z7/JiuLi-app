@@ -53,7 +53,6 @@ class EditorModel : ViewModel() {
     var draft by mutableStateOf("")
     var compatible by mutableStateOf(false)
     var codeFrameReady by mutableStateOf(false)
-    var fontSize by mutableIntStateOf(0)
     private var started = false
     fun load(files: RuntimeFiles, path: List<String>, shared: Boolean, onOpened: () -> Unit) {
         if (started) return
@@ -77,6 +76,7 @@ class EditorActivity : ComponentActivity() {
     private var shared = false
     private var web: WebView? = null
     private lateinit var editorPrefs: EditorPreferences
+    private lateinit var appearancePrefs: AppearancePreferences
     private var afterSave: (() -> Unit)? = null
     private val sharedTree get() = WorkspaceMirror(applicationContext).selectedTree()?.toString()
 
@@ -92,9 +92,9 @@ class EditorActivity : ComponentActivity() {
         model.codeFrameReady = false
         val activeFile = RecentFile(path, shared, if (shared) sharedTree.orEmpty() else "")
         model.load(files, path, shared) { editorPrefs.record(activeFile) }
-        val preferences = AppearancePreferences(applicationContext)
+        appearancePrefs = AppearancePreferences(applicationContext)
         setContent {
-            val appearance by preferences.state.collectAsStateWithLifecycle()
+            val appearance by appearancePrefs.state.collectAsStateWithLifecycle()
             var style by remember { mutableStateOf(editorPrefs.loadStyle()) }
             val editorDark = style.dark ?: (appearance.theme == ThemeMode.DARK ||
                 (appearance.theme == ThemeMode.SYSTEM && resources.configuration.uiMode and 0x30 == 0x20))
@@ -173,8 +173,8 @@ class EditorActivity : ComponentActivity() {
                             IconButton(onClick = { command("undo") }) { Icon(Icons.AutoMirrored.Rounded.Undo, "撤回编辑") }
                             IconButton(onClick = { command("redo") }) { Icon(Icons.AutoMirrored.Rounded.Redo, "重做编辑") }
                             IconButton(onClick = { command("search") }) { Icon(Icons.Rounded.FindReplace, "搜索与替换") }
-                            IconButton(onClick = { web?.evaluateJavascript("window.JiuLiEditor?.setFontSize(window.JiuLiEditor.fontSize()-1)", null) }) { Icon(Icons.Rounded.ZoomOut, "缩小代码字号") }
-                            IconButton(onClick = { web?.evaluateJavascript("window.JiuLiEditor?.setFontSize(window.JiuLiEditor.fontSize()+1)", null) }) { Icon(Icons.Rounded.ZoomIn, "放大代码字号") }
+                            IconButton(onClick = { adjustZoom(-1) }) { Icon(Icons.Rounded.ZoomOut, "缩小代码字号") }
+                            IconButton(onClick = { adjustZoom(1) }) { Icon(Icons.Rounded.ZoomIn, "放大代码字号") }
                             IconButton(onClick = { command("format") }) { Icon(Icons.Rounded.AutoFixHigh, "格式化代码") }
                             IconButton(onClick = { command("selectAll") }) { Icon(Icons.Rounded.SelectAll, "全选代码") }
                             IconButton(onClick = { command("copy") }) { Icon(Icons.Rounded.ContentCopy, "复制选中代码") }
@@ -236,6 +236,10 @@ class EditorActivity : ComponentActivity() {
             }
         }
     }
+    private fun adjustZoom(delta: Int) {
+        if (model.compatible) appearancePrefs.setEditorFontSize(appearancePrefs.state.value.editorFontSize + delta)
+        else web?.evaluateJavascript("window.JiuLiEditor?.setFontSize(window.JiuLiEditor.fontSize()+($delta))", null)
+    }
     private fun command(name: String) {
         if (model.compatible) {
             if (name == "save") EditorBridge().save(model.draft)
@@ -258,13 +262,13 @@ class EditorActivity : ComponentActivity() {
     }
     private inner class EditorBridge : OfflineBridge {
         @JavascriptInterface override fun initial(): String {
-            val appearance = AppearancePreferences(applicationContext).state.value
+            val appearance = appearancePrefs.state.value
             val style = editorPrefs.loadStyle()
             val dark = style.dark ?: (appearance.theme == ThemeMode.DARK ||
                 (appearance.theme == ThemeMode.SYSTEM && resources.configuration.uiMode and 0x30 == 0x20))
             return JSONObject().put("name", path.last()).put("text", model.draft).put("dark", dark)
                 .put("lineColors", JSONArray(style.palette(dark)))
-                .put("fontSize", model.fontSize.takeIf { it > 0 } ?: appearance.editorFontSize)
+                .put("fontSize", appearance.editorFontSize)
                 .put("accent", "#%06X".format(appearance.accentArgb and 0xFFFFFF))
                 .put("wrap", appearance.editorWrap).put("tabSize", appearance.editorTabSize).toString()
         }
@@ -280,7 +284,7 @@ class EditorActivity : ComponentActivity() {
                 override fun onComplete(requestId: Long) { if (web === current) model.codeFrameReady = true }
             })
         }
-        @JavascriptInterface fun zoom(size: Int) = runOnUiThread { model.fontSize = size.coerceIn(8, 32) }
+        @JavascriptInterface fun zoom(size: Int) = runOnUiThread { appearancePrefs.setEditorFontSize(size) }
         @JavascriptInterface fun changed(text: String, lines: Int, characters: Int) = runOnUiThread {
             if (text.length <= RuntimeFiles.MAX_EDITOR_BYTES) {
                 model.draft = text; model.lines = lines; model.characters = characters; model.dirty = text != model.document?.text

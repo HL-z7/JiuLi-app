@@ -36,7 +36,7 @@ class MessageHistoryStoreInstrumentation : Instrumentation() {
         if (runtimeDocuments) {
             try {
                 com.hlz7.jiuli.RuntimeDocumentsChecks(this).run()
-                finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "PASS live SAF file, read-only scope and revoked grants") })
+                finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "PASS live SAF read/write, write coordination and revoked grants") })
             } catch (failure: Throwable) {
                 finish(Activity.RESULT_CANCELED, Bundle().apply { putString("stream", failure.stackTraceToString()) })
             }

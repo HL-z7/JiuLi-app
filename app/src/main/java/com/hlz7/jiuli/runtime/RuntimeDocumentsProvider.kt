@@ -7,6 +7,8 @@ import android.database.MatrixCursor
 import android.net.Uri
 import android.os.Build
 import android.os.CancellationSignal
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
@@ -23,7 +25,7 @@ import java.io.FileNotFoundException
 import java.nio.file.Files
 import java.util.UUID
 
-/** Voluntary, read-only SAF access to the live framework project. No other app files are roots. */
+/** Opt-in SAF access to the live framework project. No other app files are roots. */
 class RuntimeDocumentsProvider : DocumentsProvider() {
     private val app get() = requireNotNull(context).applicationContext
     private val access get() = RuntimeDocumentsAccess(app)
@@ -38,7 +40,7 @@ class RuntimeDocumentsProvider : DocumentsProvider() {
             Root.COLUMN_DOCUMENT_ID to id,
             Root.COLUMN_FLAGS to (Root.FLAG_LOCAL_ONLY or Root.FLAG_SUPPORTS_IS_CHILD),
             Root.COLUMN_TITLE to "JiuLi",
-            Root.COLUMN_SUMMARY to "框架运行目录 · 只读",
+            Root.COLUMN_SUMMARY to "框架运行目录",
             Root.COLUMN_ICON to R.drawable.ic_jiuli,
             Root.COLUMN_MIME_TYPES to "*/*",
             Root.COLUMN_AVAILABLE_BYTES to app.filesDir.usableSpace,
@@ -86,10 +88,10 @@ class RuntimeDocumentsProvider : DocumentsProvider() {
     }
 
     override fun openDocument(documentId: String, mode: String, signal: CancellationSignal?): ParcelFileDescriptor {
-        if (mode != "r") throw FileNotFoundException("系统文件入口为只读")
         val parts = decode(documentId)
         if (parts.isEmpty()) throw FileNotFoundException("不能把目录作为文件打开")
         signal?.throwIfCanceled()
+        if (mode != "r") return openForWrite(documentId, parts, mode, signal)
         val opened = openPath(parts)
         try {
             signal?.throwIfCanceled()
@@ -99,6 +101,36 @@ class RuntimeDocumentsProvider : DocumentsProvider() {
         } catch (failure: Exception) {
             opened.close()
             throw failure
+        }
+    }
+
+    private fun openForWrite(documentId: String, parts: List<String>, mode: String,
+                             signal: CancellationSignal?): ParcelFileDescriptor {
+        if (mode !in setOf("w", "wt", "wa", "rw", "rwt")) throw FileNotFoundException("不支持的写入方式")
+        return try {
+            RuntimeManager.get(app).openExternalFileForWrite(parts) { release ->
+                decode(documentId)
+                openPath(parts).use { pinned ->
+                    signal?.throwIfCanceled()
+                    val stat = pinned.stat()
+                    if (!OsConstants.S_ISREG(stat.st_mode) || stat.st_nlink != 1L) throw FileNotFoundException("只能写入普通文件")
+                    val pinnedFile = File(pathOf(pinned))
+                    RuntimeFiles(app).apply {
+                        backupExternalEdit(parts, pinnedFile, stat.st_size)
+                        queueLocalEdit(parts)
+                    }
+                    signal?.throwIfCanceled()
+                    // Open the pinned inode with a close callback, not the caller-supplied path.
+                    // Its lifetime blocks framework startup and synchronization until the client closes it.
+                    val flags = ParcelFileDescriptor.parseMode(mode) and ParcelFileDescriptor.MODE_CREATE.inv()
+                    ParcelFileDescriptor.open(pinnedFile, flags, Handler(Looper.getMainLooper())) {
+                        release()
+                        app.contentResolver.notifyChange(DocumentsContract.buildDocumentUri(access.authority, documentId), null)
+                    }
+                }
+            }
+        } catch (blocked: IllegalStateException) {
+            throw FileNotFoundException(blocked.message ?: "暂时无法保存此文件")
         }
     }
 
@@ -160,7 +192,8 @@ class RuntimeDocumentsProvider : DocumentsProvider() {
             .getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream"
         add(values = mapOf(
             Document.COLUMN_DOCUMENT_ID to id, Document.COLUMN_DISPLAY_NAME to name, Document.COLUMN_MIME_TYPE to mime,
-            Document.COLUMN_FLAGS to 0, Document.COLUMN_SIZE to if (folder) null else info.st_size,
+            Document.COLUMN_FLAGS to if (folder) 0 else Document.FLAG_SUPPORTS_WRITE,
+            Document.COLUMN_SIZE to if (folder) null else info.st_size,
             Document.COLUMN_LAST_MODIFIED to info?.st_mtime?.times(1000),
         ))
     }

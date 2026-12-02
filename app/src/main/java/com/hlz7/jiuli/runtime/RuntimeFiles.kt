@@ -81,15 +81,27 @@ class RuntimeFiles(context: Context) {
                 Files.move(staging.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
             } finally { staging.delete() }
             backups.listFiles().orEmpty().sortedByDescending { it.name }.drop(5).forEach { it.delete() }
-            if (path.firstOrNull() in setOf("config", "data", "plugins") && mirror.selectedTree() != null) {
-                val prefs = app.getSharedPreferences("runtime", Context.MODE_PRIVATE)
-                val pending = prefs.getStringSet("pendingLocalFiles", emptySet()).orEmpty().toMutableSet()
-                pending.add(path.joinToString("/"))
-                check(prefs.edit().putStringSet("pendingLocalFiles", pending).commit()) { "文件已保存，但待同步标记保存失败" }
-            }
+            queueLocalEdit(path)
         }
         EditableDocument(value, hash(value))
         }
+    }
+
+    internal fun queueLocalEdit(path: List<String>) {
+        if (path.firstOrNull() !in setOf("config", "data", "plugins") || mirror.selectedTree() == null) return
+        val prefs = app.getSharedPreferences("runtime", Context.MODE_PRIVATE)
+        val pending = prefs.getStringSet("pendingLocalFiles", emptySet()).orEmpty().toMutableSet()
+        pending.add(path.joinToString("/"))
+        check(prefs.edit().putStringSet("pendingLocalFiles", pending).commit()) { "待同步标记保存失败" }
+    }
+
+    internal fun backupExternalEdit(path: List<String>, source: File, size: Long) {
+        if (size > 8L * 1024 * 1024) return
+        val backups = WorkspaceMirror.safePrivateDirectory(app.filesDir,
+            File(app.filesDir, "file-backups/${hash(path.joinToString("/"))}"))
+        val name = "${System.currentTimeMillis()}-${java.util.UUID.randomUUID()}.bak"
+        File(backups, name).outputStream().use { out -> source.inputStream().use { src -> src.copyTo(out) } }
+        backups.listFiles().orEmpty().sortedByDescending { it.name }.drop(5).forEach { it.delete() }
     }
 
     companion object {

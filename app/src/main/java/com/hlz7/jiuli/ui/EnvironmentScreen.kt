@@ -41,6 +41,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.hlz7.jiuli.runtime.RuntimeManager
 import com.hlz7.jiuli.runtime.RuntimeState
+import com.hlz7.jiuli.runtime.RuntimeService
 import com.hlz7.jiuli.runtime.LogLevel
 import com.hlz7.jiuli.runtime.LinuxDistribution
 import com.hlz7.jiuli.runtime.LinuxMirror
@@ -62,6 +63,10 @@ fun EnvironmentScreen(state: RuntimeState, runtime: RuntimeManager, onInstall: (
                       onStop: () -> Unit, onRestart: () -> Unit, workspace: WorkspaceActions,
                       focused: Boolean = false, onFocus: (Boolean) -> Unit = {}) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    val context = LocalContext.current
+    val cancelMirror: (() -> Unit)? = if (state.switchingMirror) {
+        { RuntimeService.request(context, RuntimeService.ACTION_CANCEL_MIRROR) }
+    } else null
     val scope = rememberCoroutineScope()
     val overview = rememberLazyListState()
     val showMaintenance = state.hasEnvironment || state.savedProject
@@ -121,6 +126,9 @@ fun EnvironmentScreen(state: RuntimeState, runtime: RuntimeManager, onInstall: (
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                                 CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                                 Text("正在处理，请稍候", style = MaterialTheme.typography.bodySmall)
+                                if (cancelMirror != null) TextButton(cancelMirror, enabled = !state.cancellingMirror) {
+                                    Text(if (state.cancellingMirror) "取消中…" else "取消换源")
+                                }
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -172,7 +180,7 @@ fun EnvironmentScreen(state: RuntimeState, runtime: RuntimeManager, onInstall: (
                     }
                 }
                 item { WorkspaceCard(state, workspace, compact = true) }
-            } else if (selected == 1) RuntimeLogConsole(runtime, state.running)
+            } else if (selected == 1) RuntimeLogConsole(runtime, state.running, cancelMirror, state.cancellingMirror)
             else TerminalScreen()
         }
     }
@@ -244,16 +252,18 @@ fun InstallSheet(state: RuntimeState, onChooseFolder: () -> Unit, onDismiss: () 
 }
 
 @Composable
-private fun RuntimeLogConsole(runtime: RuntimeManager, running: Boolean) {
+private fun RuntimeLogConsole(runtime: RuntimeManager, running: Boolean, cancelMirror: (() -> Unit)?, cancelling: Boolean) {
     val stream = remember(runtime) { runtime.state.map { it.logStart to it.logs }.distinctUntilChanged() }
     val initial = remember(runtime) { runtime.state.value.let { it.logStart to it.logs } }
     val snapshot by stream.collectAsStateWithLifecycle(initialValue = initial)
-    LogConsole(snapshot.second, snapshot.first, runtime::clearLogs, running, runtime::writeProcessInput)
+    LogConsole(snapshot.second, snapshot.first, runtime::clearLogs, running, runtime::writeProcessInput,
+        cancelMirror = cancelMirror, cancelling = cancelling)
 }
 
 @Composable
 private fun LogConsole(logs: List<String>, start: Long, onClear: () -> Unit, processRunning: Boolean,
-                       onInput: suspend (String) -> Unit, allowFullscreen: Boolean = true) {
+                       onInput: suspend (String) -> Unit, allowFullscreen: Boolean = true,
+                       cancelMirror: (() -> Unit)? = null, cancelling: Boolean = false) {
     var query by rememberSaveable { mutableStateOf("") }
     var follow by rememberSaveable { mutableStateOf(true) }
     var shareError by remember { mutableStateOf<String?>(null) }
@@ -290,6 +300,11 @@ private fun LogConsole(logs: List<String>, start: Long, onClear: () -> Unit, pro
         return lines.asReversed().joinToString("\n") { it.second }.takeLast(120_000)
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (cancelMirror != null) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (cancelling) "正在结束换源任务" else "正在验证软件源签名", Modifier.weight(1f),
+                style = MaterialTheme.typography.bodySmall)
+            OutlinedButton(cancelMirror, enabled = !cancelling) { Text(if (cancelling) "取消中…" else "取消换源") }
+        }
         OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
             placeholder = { Text("筛选日志…") }, leadingIcon = { Icon(Icons.Rounded.Search, null) },
             shape = RoundedCornerShape(16.dp), trailingIcon = {
@@ -380,7 +395,8 @@ private fun LogConsole(logs: List<String>, start: Long, onClear: () -> Unit, pro
                     Text("框架实时日志", Modifier.weight(1f).padding(16.dp), style = MaterialTheme.typography.titleMedium)
                     IconButton(onClick = { fullscreen = false }) { Icon(Icons.Rounded.FullscreenExit, "退出全屏日志") }
                 }
-                LogConsole(logs, start, onClear, processRunning, onInput, allowFullscreen = false)
+                LogConsole(logs, start, onClear, processRunning, onInput, allowFullscreen = false,
+                    cancelMirror = cancelMirror, cancelling = cancelling)
             }
         }
     }

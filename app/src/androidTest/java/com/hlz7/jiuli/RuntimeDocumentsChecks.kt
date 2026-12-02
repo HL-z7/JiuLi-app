@@ -10,6 +10,7 @@ import com.hlz7.jiuli.runtime.RuntimeManager
 import java.io.File
 import java.nio.file.Files
 import java.util.UUID
+import kotlinx.coroutines.runBlocking
 
 class RuntimeDocumentsChecks(private val owner: Instrumentation) {
     fun run() {
@@ -47,10 +48,17 @@ class RuntimeDocumentsChecks(private val owner: Instrumentation) {
             check(read("$folder/value.txt") == "updated live file")
             check(runCatching { read("$folder/link-to-cache/outside.txt") }.isFailure)
             check(runCatching { read("$folder/../${outside.name}/outside.txt") }.isFailure)
-            check(runCatching {
-                resolver.openFileDescriptor(DocumentsContract.buildDocumentUri(authority, "$folder/value.txt"), "w")?.close()
-            }.isFailure)
-            check(sample.readText() == "updated live file")
+            val target = DocumentsContract.buildDocumentUri(authority, "$folder/value.txt")
+            val writable = requireNotNull(resolver.openFileDescriptor(target, "wt"))
+            ParcelFileDescriptor.AutoCloseOutputStream(writable).use { out ->
+                out.write("saved through the external document".toByteArray())
+                out.flush()
+                check(runCatching { resolver.openFileDescriptor(target, "rw")?.close() }.isFailure)
+                check(runCatching { runBlocking { RuntimeManager.get(app).withStoppedFiles {} } }.isFailure)
+            }
+            owner.waitForIdleSync()
+            runBlocking { RuntimeManager.get(app).withStoppedFiles {} }
+            check(sample.readText() == "saved through the external document")
             access.setEnabled(false)
             check(resolver.query(roots, null, null, null, null)?.use { it.count } == 0)
             access.setEnabled(true)

@@ -29,8 +29,16 @@ internal fun RuntimeDocumentsDialog(dismiss: () -> Unit) {
         if (result.resultCode == Activity.RESULT_OK && uri?.authority == access.authority) {
             try {
                 val type = context.contentResolver.getType(uri) ?: "application/octet-stream"
-                context.startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW).setDataAndType(uri, type)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "打开 JiuLi 文件"))
+                val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, type)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                val canEdit = (result.data?.flags ?: 0) and Intent.FLAG_GRANT_WRITE_URI_PERMISSION != 0
+                val chooser = if (canEdit) {
+                    val name = DocumentsContract.getDocumentId(uri).substringAfterLast('/')
+                    val edit = Intent(Intent.ACTION_EDIT).setDataAndType(uri, if (isTextFile(name)) "text/plain" else type)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                    Intent.createChooser(edit, "打开 JiuLi 文件").putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(view))
+                } else Intent.createChooser(view, "打开 JiuLi 文件")
+                context.startActivity(chooser)
             } catch (_: Exception) { error = "没有可打开此文件的应用" }
         }
     }
@@ -45,8 +53,8 @@ internal fun RuntimeDocumentsDialog(dismiss: () -> Unit) {
                         root = access.rootDocument
                     }, modifier = Modifier.semantics { contentDescription = "启用 JiuLi 系统文件入口" })
                 }
-                Text("使用支持系统文件选择器的文件管理器，在侧栏选「JiuLi」，即可直接查看和复制框架运行目录中的文件。无需同步共享目录。")
-                Text("系统入口为只读。选择文件后，Android 会给对应应用读取权限。关闭入口后，旧链接将失效。",
+                Text("在支持系统文件选择器的文件管理器中选「JiuLi」，即可直接查看和编辑框架运行文件，无需设置共享目录。")
+                Text("保存前请停止框架和交互终端。关闭入口会让旧链接失效，已打开的文件需由外部编辑器关闭。",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 error?.let { ErrorNotice(it) }
             }

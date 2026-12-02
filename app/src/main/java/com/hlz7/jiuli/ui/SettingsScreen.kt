@@ -89,7 +89,7 @@ fun SettingsScreen(state: RuntimeState, protocols: ProtocolUiState, appearance: 
                     SizePreference("聊天字号", appearance.chatFontSize, 12..20) { onAppearance(appearance.copy(chatFontSize = it)) }
                 }
                 SettingPage.EDITOR -> Panel {
-                    SizePreference("代码字号", appearance.editorFontSize, 11..22) { onAppearance(appearance.copy(editorFontSize = it)) }
+                    SizePreference("代码字号", appearance.editorFontSize, 8..32) { onAppearance(appearance.copy(editorFontSize = it)) }
                     SettingSwitch("代码自动换行", "下一次打开文件时生效", appearance.editorWrap) { onAppearance(appearance.copy(editorWrap = it)) }
                     Text("缩进宽度", style = MaterialTheme.typography.titleSmall)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf(2, 4, 8).forEach { size -> FilterChip(appearance.editorTabSize == size, { onAppearance(appearance.copy(editorTabSize = size)) }, { Text("$size 空格") }) } }
@@ -189,6 +189,8 @@ fun WorkspaceCard(state: RuntimeState, actions: WorkspaceActions, compact: Boole
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Text("CONFIG  /  DATA  /  PLUGINS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                Text("共享目录是可选的同步副本。只想直接编辑运行文件，可以在「文件 → 系统文件访问」启用 JiuLi 系统入口。",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("共享目录可用质感文件等文件管理器查看。Linux 环境仍在内部存储运行，启动前导入共享更改，停止后导出最新文件。",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("修改共享文件前请先停止服务；运行期间不是实时同步。同步按文件合并，不会自动删除另一侧的多余文件。",

@@ -36,6 +36,7 @@ import java.util.concurrent.TimeUnit
     val hasEnvironment: Boolean = false, val savedProject: Boolean = false, val removalPending: Boolean = false,
     val aptMirror: String = "", val maintenanceReport: String? = null, val starting: Boolean = false,
     val logStart: Long = 0,
+    val switchingMirror: Boolean = false, val cancellingMirror: Boolean = false,
 )
 
 class RuntimeManager private constructor(context: Context) {
@@ -78,6 +79,24 @@ class RuntimeManager private constructor(context: Context) {
         }
     }
     private val operations = Mutex()
+    private val externalFiles = mutableSetOf<List<String>>()
+
+    private fun checkNoExternalEdit() = synchronized(externalFiles) {
+        check(externalFiles.isEmpty()) { "请先关闭外部编辑器中正在写入的 JiuLi 文件" }
+    }
+
+    internal fun <T> openExternalFileForWrite(path: List<String>, open: (release: () -> Unit) -> T): T {
+        check(operations.tryLock()) { "框架正在执行操作，请稍后再保存" }
+        try {
+            val terminal = InteractiveTerminal.get(app).state.value
+            check(bot == null && !mutable.value.busy && !terminal.running && !terminal.closing) {
+                "请先停止框架和交互终端，再保存文件"
+            }
+            synchronized(externalFiles) { check(externalFiles.add(path)) { "此文件已被外部编辑器打开写入" } }
+            val release: () -> Unit = { synchronized(externalFiles) { externalFiles.remove(path) } }
+            return try { open(release) } catch (failure: Throwable) { release(); throw failure }
+        } finally { operations.unlock() }
+    }
     private val http = OkHttpClient.Builder().followRedirects(true).followSslRedirects(false)
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(25, TimeUnit.SECONDS)
         .callTimeout(15, TimeUnit.MINUTES).build()
@@ -98,6 +117,7 @@ class RuntimeManager private constructor(context: Context) {
 
     suspend fun setWorkspaceTree(uri: Uri?) = withContext(Dispatchers.IO) {
         operations.withLock {
+            checkNoExternalEdit()
             check(bot == null && !mutable.value.busy && !InteractiveTerminal.get(app).state.value.running) { "请先停止框架与交互终端再更改共享文件夹" }
             mutable.update { it.copy(busy = true, workspaceError = null) }
             try {
@@ -119,6 +139,7 @@ class RuntimeManager private constructor(context: Context) {
     suspend fun syncWorkspace() = withContext(Dispatchers.IO) {
         operations.lock()
         try {
+            checkNoExternalEdit()
             check(bot == null && !InteractiveTerminal.get(app).state.value.running) { "请先停止机器人与交互终端再同步工作区" }
             check(workspace.selectedTree() != null) { "请先选择共享文件夹" }
             check(installedOnDisk()) { "请先安装运行环境" }
@@ -213,12 +234,14 @@ class RuntimeManager private constructor(context: Context) {
     /** Acquire the real operation lock. A cancelled service may have left a stale UI busy flag. */
     internal suspend fun openTerminal(script: String, columns: Int, rows: Int): Process = operations.withLock {
         currentCoroutineContext().ensureActive()
+        checkNoExternalEdit()
         check(installJob?.isActive != true && task?.isAlive != true) { "正在执行运行环境操作，请稍后重试" }
         mutable.update { it.copy(busy = false) }
         openShell(script, terminal = true, terminalColumns = columns, terminalRows = rows)
     }
 
     internal suspend fun <T> withStoppedFiles(block: suspend () -> T): T = operations.withLock {
+        checkNoExternalEdit()
         val terminal = InteractiveTerminal.get(app).state.value
         check(bot == null && !mutable.value.busy && !terminal.running && !terminal.closing) { "请先停止框架与交互终端，并等待当前文件操作结束" }
         mutable.update { it.copy(busy = true) }
@@ -305,8 +328,10 @@ class RuntimeManager private constructor(context: Context) {
     }
 
     suspend fun maintain(action: EnvironmentAction, options: LinuxInstallOptions?, packageSpecs: List<String>? = null) = withContext(Dispatchers.IO) {
+        val switching = action == EnvironmentAction.SWITCH_MIRROR
         try {
-            mutable.update { it.copy(error = null, maintenanceReport = null, phase = "正在${action.label}") }
+            mutable.update { it.copy(error = null, maintenanceReport = null, phase = "正在${action.label}",
+                switchingMirror = switching, cancellingMirror = false) }
             if (action == EnvironmentAction.UPDATE_FRAMEWORK) {
                 check(installedOnDisk()) { "请先安装运行环境" }
                 verifyMaintenanceIdle()
@@ -338,12 +363,21 @@ class RuntimeManager private constructor(context: Context) {
                 else -> "环境已卸载"
             }) }
             log(mutable.value.phase)
-        } catch (cancelled: CancellationException) { throw cancelled }
+        } catch (cancelled: CancellationException) {
+            if (switching) {
+                mutable.update { it.copy(phase = "已取消换源，当前软件源保持生效", error = null) }
+                log("已取消换源，保留当前软件源")
+            }
+            throw cancelled
+        }
         catch (failure: Exception) {
             val error = failure.message ?: "操作失败，请查看日志"
             mutable.update { it.copy(error = error, progress = if (it.installed) 1f else it.progress, phase = "${action.label}未完成") }
             log("${action.label}失败：$error")
-        }
+        } finally { if (switching) mutable.update { it.copy(switchingMirror = false, cancellingMirror = false) } }
+    }
+    internal fun markMirrorCancelling() = mutable.update {
+        if (it.switchingMirror) it.copy(cancellingMirror = true, phase = "正在取消换源…") else it
     }
 
     private suspend fun installMaintenancePackages(options: LinuxInstallOptions, selected: List<PackageSelection>) {
@@ -437,6 +471,7 @@ class RuntimeManager private constructor(context: Context) {
         if (!operations.tryLock()) return@withContext
         installJob = currentCoroutineContext().job
         try {
+            checkNoExternalEdit()
             check(bot == null) { "请先停止机器人" }
             check(!retiredGuest.exists()) { "请先在环境维护中完成卸载" }
             val terminal = InteractiveTerminal.get(app).state.value
@@ -549,6 +584,7 @@ class RuntimeManager private constructor(context: Context) {
         val owned = operations.withLock {
             if (bot != null) return@withContext
             try {
+                checkNoExternalEdit()
                 check(installedOnDisk()) { "请先安装运行环境" }; verifyNative()
                 if (importShared) {
                     check(!InteractiveTerminal.get(app).state.value.running) { "启动前请先结束交互终端，以便安全导入共享文件" }
@@ -646,6 +682,7 @@ class RuntimeManager private constructor(context: Context) {
     suspend fun command(command: String) = withContext(Dispatchers.IO) {
         if (!operations.tryLock()) return@withContext
         try {
+            checkNoExternalEdit()
             check(installedOnDisk()) { "请先安装运行环境" }
             check(command.isNotBlank() && command.length <= 4096) { "命令不能为空或超过 4096 字符" }
             mutable.update { it.copy(busy = true, error = null) }
@@ -783,11 +820,52 @@ class RuntimeManager private constructor(context: Context) {
         error("没有可用的 APT 源")
     }
 
-    private suspend fun switchAptMirror(options: LinuxInstallOptions) {
-        val selected = prepareApt(options.copy(fallback = false))
-        activateAptSources(selected)
-        saveInstallOptions(options)
-        mutable.update { it.copy(maintenanceReport = "已验证签名索引，当前软件源为 ${selected.label}") }
+    private suspend fun switchAptMirror(options: LinuxInstallOptions) = coroutineScope {
+        options.validate()
+        val mirrors = options.mirrors()
+        val source = File(guest, "etc/apt/jiuli-switch.list")
+        for ((index, mirror) in mirrors.withIndex()) {
+            ensureActive()
+            val phase = "验证 APT 源 ${index + 1}/${mirrors.size} · ${mirror.label}"
+            mutable.update { it.copy(phase = phase) }
+            log(phase)
+            val sources = options.packageSources(mirror, abi)
+            writeAptFile(source, sources)
+            val heartbeat = launch {
+                val start = android.os.SystemClock.elapsedRealtime()
+                while (isActive) {
+                    delay(4_000)
+                    log("${mirror.label} · 等待签名索引 ${(android.os.SystemClock.elapsedRealtime() - start) / 1000} 秒，可取消")
+                }
+            }
+            try {
+                // Verify the signed Release metadata against the configured distro keyring.
+                // Package indexes are refreshed by the next install or dependency refresh.
+                runGuest("""
+                    lists=$(mktemp -d /var/lib/apt/jiuli-switch.XXXXXX)
+                    trap 'rm -rf -- "${'$'}lists"' EXIT
+                    chmod 755 "${'$'}lists"
+                    apt-get -o Dir::Etc::sourcelist=/etc/apt/jiuli-switch.list -o Dir::Etc::sourceparts=- \
+                      -o Dir::State::lists="${'$'}lists" -o APT::Get::List-Cleanup=false -o APT::Update::Error-Mode=any \
+                      -o Acquire::Retries=0 -o Acquire::https::Timeout=8 -o Acquire::http::Timeout=8 \
+                      -o Acquire::Languages=none -o Acquire::IndexTargets::deb::Packages::DefaultEnabled=false \
+                      -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
+                      -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false update
+                """.trimIndent(), 28)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                log("${mirror.label} 未通过验证：${failure.message}")
+                if (index == mirrors.lastIndex) throw failure
+                continue
+            } finally { heartbeat.cancelAndJoin() }
+            ensureActive()
+            writeAptFile(File(guest, "etc/apt/jiuli-install.list"), sources)
+            activateAptSources(mirror)
+            saveInstallOptions(options.copy(mirror = mirror))
+            mutable.update { it.copy(maintenanceReport = "已验证签名，当前软件源为 ${mirror.label}。安装依赖时刷新完整的软件包索引。") }
+            return@coroutineScope
+        }
+        error("没有可用的 APT 源")
     }
 
     private fun activateAptSources(selected: LinuxMirror) {
@@ -907,15 +985,20 @@ class RuntimeManager private constructor(context: Context) {
         process.outputStream.close()
         val owner = currentCoroutineContext().job
         // A cancellation child destroys the process even while its stdout reader is blocked.
-        val cancellation = launch {
+        val cancellation = launch(start = CoroutineStart.UNDISPATCHED) {
             try { awaitCancellation() } finally { if (process.isAlive) process.destroy() }
         }
         val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
         val timer = Timer(true)
         timer.schedule(object : TimerTask() { override fun run() { timedOut.set(true); terminate(process) } }, timeoutSeconds * 1000L)
         try {
-            process.inputStream.reader().use { reader ->
-                reader.forEachBoundedLine { line -> owner.ensureActive(); log(line); onLine(line) }
+            try {
+                process.inputStream.reader().use { reader ->
+                    reader.forEachBoundedLine { line -> owner.ensureActive(); log(line); onLine(line) }
+                }
+            } catch (failure: java.io.IOException) {
+                owner.ensureActive()
+                if (!timedOut.get()) throw failure
             }
             val exit = process.waitFor()
             check(!timedOut.get()) { "执行超时，可重试当前安装步骤" }

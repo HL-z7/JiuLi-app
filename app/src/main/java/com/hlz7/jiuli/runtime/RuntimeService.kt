@@ -26,6 +26,7 @@ class RuntimeService : Service() {
     private val channel = "jiuli-runtime"
     private var keepJob: Job? = null
     private var frameworkJob: Job? = null
+    private var mirrorJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -66,6 +67,13 @@ class RuntimeService : Service() {
                 }
             }
             ACTION_CANCEL -> manager.cancelInstall()
+            ACTION_CANCEL_MIRROR -> {
+                val switch = mirrorJob
+                if (switch?.isActive == true && manager.state.value.switchingMirror) {
+                    manager.markMirrorCancelling()
+                    switch.cancel()
+                }
+            }
             ACTION_MAINTENANCE -> {
                 val action = EnvironmentAction.entries.firstOrNull { it.name == intent.getStringExtra("operation") }
                     ?: return START_NOT_STICKY
@@ -79,10 +87,11 @@ class RuntimeService : Service() {
                 operating = true
                 val owned = ++generation
                 monitorWork()
-                scope.launch {
+                val job = scope.launch {
                     try { manager.maintain(action, options, intent.getStringArrayListExtra("packages")) }
                     finally { finishOperation(owned) }
                 }
+                if (action == EnvironmentAction.SWITCH_MIRROR) mirrorJob = job
             }
             ACTION_INSTALL, ACTION_START, ACTION_RESTART -> {
                 val restart = intent.action == ACTION_RESTART
@@ -153,6 +162,7 @@ class RuntimeService : Service() {
         const val ACTION_FORCE_STOP = "com.hlz7.jiuli.runtime.FORCE_STOP"
         const val ACTION_FORCE_RESTART = "com.hlz7.jiuli.runtime.FORCE_RESTART"
         const val ACTION_CANCEL = "com.hlz7.jiuli.runtime.CANCEL"
+        const val ACTION_CANCEL_MIRROR = "com.hlz7.jiuli.runtime.CANCEL_MIRROR"
         const val ACTION_KEEP = "com.hlz7.jiuli.runtime.KEEP"
         private const val ACTION_MAINTENANCE = "com.hlz7.jiuli.runtime.MAINTENANCE"
 

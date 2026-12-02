@@ -65,7 +65,7 @@ class AppearancePreferences(context: Context) {
         showAvatars = preferences.getBoolean("showAvatars", true),
         showPreviews = preferences.getBoolean("showPreviews", true),
         chatFontSize = preferences.getInt("chatFontSize", 14).coerceIn(12, 20),
-        editorFontSize = preferences.getInt("editorFontSize", 14).coerceIn(11, 22),
+        editorFontSize = preferences.getInt("editorFontSize", 14).coerceIn(8, 32),
         terminalFontSize = preferences.getInt("terminalFontSize", 14).coerceIn(8, 28),
         motion = runCatching { MotionLevel.valueOf(preferences.getString("motion", "STANDARD")!!) }.getOrDefault(MotionLevel.STANDARD),
         editorWrap = preferences.getBoolean("editorWrap", true),
@@ -78,6 +78,10 @@ class AppearancePreferences(context: Context) {
     val state: StateFlow<Appearance> = mutable
     private val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> mutable.value = read() }
     init { preferences.registerOnSharedPreferenceChangeListener(listener) }
+
+    fun setEditorFontSize(size: Int) {
+        preferences.edit().putInt("editorFontSize", size.coerceIn(8, 32)).apply()
+    }
 
     fun update(value: Appearance) {
         preferences.edit().putString("theme", value.theme.name).putBoolean("reduceMotion", value.reduceMotion)
