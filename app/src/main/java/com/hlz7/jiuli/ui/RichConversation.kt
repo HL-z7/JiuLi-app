@@ -83,6 +83,8 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
     var targetPicker by remember { mutableStateOf(false) }
     var members by remember { mutableStateOf(false) }
     var faces by remember { mutableStateOf(false) }
+    var reactionTarget by remember(openId) { mutableStateOf<MessageEnvelope?>(null) }
+    var pokeBusy by remember(openId) { mutableStateOf(false) }
     var expandedComposer by rememberSaveable { mutableStateOf(false) }
     var rawComposer by remember { mutableStateOf(false) }
     var groupDetails by remember { mutableStateOf(false) }
@@ -104,6 +106,19 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
     val list = rememberLazyListState()
     var firstScroll by remember(openId) { mutableStateOf(true) }
     val motion = LocalMotionEnabled.current
+    fun poke(userId: String? = null) {
+        val target = session ?: return
+        if (!online || pokeBusy) return
+        val profile = state.historyProfileKey
+        pokeBusy = true
+        scope.launch {
+            try {
+                controller.action("poke", target, JSONObject().apply { if (userId != null) put("user_id", userId) }, profile)
+                    .onSuccess { error = null; notice = "已发送戳一戳" }
+                    .onFailure { error = it.message }
+            } finally { pokeBusy = false }
+        }
+    }
     LaunchedEffect(messages.lastOrNull()?.let(MessageIdentity::messageKey), messages.size) {
         if (messages.isNotEmpty()) {
             val closeToBottom = (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= list.layoutInfo.totalItemsCount - 3
@@ -242,6 +257,9 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             itemsIndexed(messages, key = { _, row -> MessageIdentity.messageKey(row) }) { index, message ->
                 val key = MessageIdentity.messageKey(message)
+                val canPoke = online && !message.isOutgoing && message.senderId.toLongOrNull()?.let { it > 0 } == true
+                val seq = ChatReactions.sequence(message)
+                val reactions = state.reactions[ChatReactions.key(message.sessionId, seq)].orEmpty()
                 val toggle = { selected = if (key in selected) selected - key else (selected + key).take(20) }
                 ConversationMessageRow(message, messages.getOrNull(index - 1), messages, config, session, controller, online,
                     selected.isNotEmpty(), key in selected, toggle, { messageMenu = message }, {
@@ -254,7 +272,8 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
                         val destination = messages.indexOfFirst { it.id == id }
                         if (destination >= 0) scope.launch { list.animateScrollToItem(destination) }
                         else notice = "被引用的消息未在当前记录中，可尝试刷新历史"
-                    }, Modifier.animateItem(fadeInSpec = tween(motionDuration(140)), placementSpec = tween(motionDuration(180))))
+                    }, Modifier.animateItem(fadeInSpec = tween(motionDuration(140)), placementSpec = tween(motionDuration(180))),
+                    pokeAvatar = if (canPoke) ({ poke(message.senderId) }) else null, reactions = reactions)
             }
             item(key = "chat-end") { Spacer(Modifier.height(1.dp)) }
         }
@@ -366,9 +385,7 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
             }
             TextButton(onClick = {
                 attachMenu = false
-                if (session?.isGroup == true) { members = true } else scope.launch {
-                    controller.action("poke", session, expectedProfile = state.historyProfileKey).onFailure { error = it.message }.onSuccess { error = null; notice = "戳一戳已提交" }
-                }
+                if (session?.isGroup == true) members = true else poke()
             }) { Icon(Icons.Rounded.TouchApp, null); Spacer(Modifier.width(12.dp)); Text("戳一戳") }
         }
     }
@@ -437,27 +454,35 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
         }
     }, confirmButton = { TextButton(onClick = { faces = false }) { Text("关闭") } })
     messageMenu?.let { message ->
+        val raw = remember(message.rawJson) { runCatching { JSONObject(message.rawJson) }.getOrDefault(JSONObject()) }
+        val system = raw.optBoolean("_app_notice") || raw.optBoolean("is_notice") || MessageContent.isPokeNotice(raw)
         val actions = mutableListOf<Triple<String, androidx.compose.ui.graphics.vector.ImageVector, () -> Unit>>()
         fun addAction(title: String, icon: androidx.compose.ui.graphics.vector.ImageVector, click: () -> Unit) {
             actions.add(Triple(title, icon, click))
         }
-        if (online && message.id.isNotBlank()) addAction("引用回复", Icons.Rounded.Reply) {
+        if (online && !system && message.id.isNotBlank()) addAction("引用回复", Icons.Rounded.Reply) {
             replyId = message.id; replyLabel = "${message.senderName}：${message.text.take(100)}"; messageMenu = null
         }
         addAction("复制消息", Icons.Rounded.ContentCopy) {
             context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("消息", message.text.take(120_000))); messageMenu = null
         }
         val senderId = message.senderId.toLongOrNull()?.takeIf { it > 0 }
-        if (online && session != null && !message.isOutgoing && senderId != null) addAction("戳一戳", Icons.Rounded.TouchApp) {
+        if (online && !system && !message.isOutgoing && senderId != null) addAction("戳一戳", Icons.Rounded.TouchApp) {
             messageMenu = null
-            val profile = state.historyProfileKey
-            scope.launch {
-                controller.action("poke", session, JSONObject().put("user_id", senderId), profile)
-                    .onSuccess { error = null; notice = "已提交戳一戳" }
-                    .onFailure { error = it.message }
-            }
+            poke(senderId.toString())
         }
-        if (online && !state.sending) addAction("加一复读", Icons.Rounded.Repeat) {
+        if (online && !system && session?.isGroup == true && senderId != null) addAction("@ 提及", Icons.Rounded.AlternateEmail) {
+            extras = extras + MessageContent.segment("at", "qq", senderId.toString()).apply {
+                getJSONObject("data").put("_app_name", message.senderName)
+            }.toString()
+            messageMenu = null
+        }
+        if (online && !system && session?.isGroup == true && config?.kind == ProtocolKind.ICQQ_WEB &&
+            ChatReactions.sequence(message).isNotBlank()) addAction("表情回应", Icons.Rounded.AddReaction) {
+            reactionTarget = message
+            messageMenu = null
+        }
+        if (online && !system && !state.sending) addAction("加一复读", Icons.Rounded.Repeat) {
             messageMenu = null
             val profile = state.historyProfileKey
             scope.launch {
@@ -472,19 +497,19 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
                 catch (failure: Exception) { error = failure.message }
             }
         }
-        if (online) addAction("多选转发", Icons.Rounded.ForwardToInbox) { selected = listOf(MessageIdentity.messageKey(message)); messageMenu = null }
+        if (online && !system) addAction("多选转发", Icons.Rounded.ForwardToInbox) { selected = listOf(MessageIdentity.messageKey(message)); messageMenu = null }
         val image = MessageContent.parts(message).firstOrNull { it.type in setOf("image", "flash", "bface") }
         if (image != null && config != null && online) addAction("保存表情", Icons.Rounded.AddReaction) {
             messageMenu = null
             stickerDraft = image to config
         }
-        if (message.isOutgoing && online && message.id.isNotBlank()) addAction("撤回消息", Icons.Rounded.Undo) {
+        if (message.isOutgoing && online && !system && message.id.isNotBlank()) addAction("撤回消息", Icons.Rounded.Undo) {
             messageMenu = null
             scope.launch { controller.action("recall", session, JSONObject().put("message_id", message.id), state.historyProfileKey).onFailure { error = it.message } }
         }
         addAction("原始消息", Icons.Rounded.DataObject) { inspection = message.rawJson.ifBlank { message.text }; messageMenu = null }
         ModalBottomSheet(onDismissRequest = { messageMenu = null }) {
-            Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text(message.senderName.ifBlank { "消息操作" }, style = MaterialTheme.typography.titleLarge)
                 Text(message.text.take(160), maxLines = 3, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 actions.chunked(3).forEach { row ->
@@ -502,6 +527,26 @@ internal fun RichConversation(state: ProtocolUiState, openId: String, controller
                 }
             }
         }
+    }
+    reactionTarget?.let { message ->
+        AlertDialog(onDismissRequest = { reactionTarget = null }, title = { Text("选择表情回应") }, text = {
+            Column {
+                listOf("14", "76", "178", "2", "21", "66", "85", "96").chunked(4).forEach { row ->
+                    Row(Modifier.fillMaxWidth()) {
+                        for (face in row) TextButton(onClick = {
+                            reactionTarget = null
+                            val target = session
+                            val profile = state.historyProfileKey
+                            if (target?.id == message.sessionId) scope.launch {
+                                val params = JSONObject().put("seq", ChatReactions.sequence(message)).put("face_id", face.toInt())
+                                controller.action("reaction", target, params, profile)
+                                    .onSuccess { error = null; notice = "已发送表情回应" }.onFailure { error = it.message }
+                            }
+                        }, modifier = Modifier.weight(1f)) { Text(faceEmoji(face), style = MaterialTheme.typography.titleLarge) }
+                    }
+                }
+            }
+        }, confirmButton = { TextButton({ reactionTarget = null }) { Text("取消") } })
     }
     if (members && session != null) GroupMembersDialog(session, controller, state.historyProfileKey, onDismiss = { members = false },
         onMention = { id, name ->

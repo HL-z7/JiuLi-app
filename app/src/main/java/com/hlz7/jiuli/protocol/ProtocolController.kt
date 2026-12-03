@@ -20,6 +20,7 @@ data class ProtocolUiState(
     val sessions: List<ChatSession> = emptyList(), val selected: ChatSession? = null,
     val messages: List<MessageEnvelope> = emptyList(), val status: String = "未连接", val error: String? = null,
     val sending: Boolean = false, val historyProfileKey: String? = null,
+    val reactions: Map<String, List<ChatReaction>> = emptyMap(),
 )
 
 class ProtocolController internal constructor(
@@ -157,12 +158,24 @@ class ProtocolController internal constructor(
                     link === current && historyEpoch == versions.first && (sessionEpochs[identity] ?: 0L) == versions.second
                 }
                 if (stillCurrent) {
+                    ChatReactions.change(message)?.let {
+                        updateReaction(it.key, it.reactions)
+                        return@withLock
+                    }
                     accept(current.profile, listOf(message))
                     val config = mutable.value.configs.firstOrNull { MessageIdentity.profileKey(it) == current.profile }
                     runCatching { incoming(current.profile, message, config) }
                 }
             }
         }
+    }
+
+    private fun updateReaction(key: String, value: List<ChatReaction>) {
+        val saved = LinkedHashMap(mutable.value.reactions)
+        saved.remove(key)
+        if (value.isNotEmpty()) saved[key] = value
+        while (saved.size > 600) saved.remove(saved.keys.first())
+        mutable.value = mutable.value.copy(reactions = saved)
     }
 
     private fun accept(profile: String, messages: List<MessageEnvelope>) {
@@ -278,6 +291,22 @@ class ProtocolController internal constructor(
             result.onSuccess { remote -> accept(ticket.profile, remote.filter { it.sessionId == session.id }) }
                 .onFailure { failure -> fail(failure, "读取服务端消息失败") }
         }
+        if (session.isGroup && remoteLink.adapter is IcqqWebAdapter) scope.launch {
+            val data = remoteLink.adapter.action("reactions", session, org.json.JSONObject()).getOrNull()?.optJSONObject("reactions")
+                ?: return@launch
+            val history = data.keys().asSequence().take(500).mapNotNull { seq ->
+                if (ChatReactions.sequence(seq).isEmpty()) return@mapNotNull null
+                val rows = data.optJSONArray(seq) ?: return@mapNotNull null
+                val reactions = ChatReactions.summary(rows).ifEmpty { return@mapNotNull null }
+                ChatReactions.key(session.id, seq) to reactions
+            }.toMap()
+            if (history.isEmpty()) return@launch
+            gate.withLock {
+                if (!isCurrent(ticket) || mutable.value.selected?.id != session.id) return@withLock
+                val saved = history + mutable.value.reactions
+                mutable.value = mutable.value.copy(reactions = saved.entries.toList().takeLast(600).associate { it.toPair() })
+            }
+        }
     }
 
     suspend fun clearSelectedHistory(): Boolean = withContext(Dispatchers.IO) {
@@ -364,6 +393,11 @@ class ProtocolController internal constructor(
             if (link === current) {
                 result.onFailure { fail(it, "协议操作失败") }
                 result.onSuccess { mutable.value = mutable.value.copy(error = null) }
+                if (name == "reaction" && session != null) {
+                    val seq = ChatReactions.sequence(params.optString("seq"))
+                    val rows = result.getOrNull()?.optJSONArray("reactions")
+                    if (seq.isNotBlank() && rows != null) updateReaction(ChatReactions.key(session.id, seq), ChatReactions.summary(rows))
+                }
                 if (name == "recall" && result.isSuccess && session != null) {
                     val id = params.optString("message_id")
                     historyStore.redact(current.profile, session.id, id)
@@ -408,7 +442,7 @@ class ProtocolController internal constructor(
         selectionSequence++
         connectionJob?.cancel()
         connectionJob = null
-        mutable.value = mutable.value.copy(activeIndex = -1, sending = false, status = "离线记录")
+        mutable.value = mutable.value.copy(activeIndex = -1, sending = false, status = "离线记录", reactions = emptyMap())
         previous?.adapter?.disconnect()
     }
 

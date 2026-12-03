@@ -26,7 +26,7 @@ import java.io.File
 @Composable
 internal fun QqAvatar(id: String, name: String, config: ProtocolConfig?, group: Boolean = false,
     provided: String = "", online: Boolean = true, modifier: Modifier = Modifier.size(40.dp),
-    click: (() -> Unit)? = null, hold: (() -> Unit)? = null) {
+    click: (() -> Unit)? = null, doubleTap: (() -> Unit)? = null, hold: (() -> Unit)? = null) {
     val context = LocalContext.current
     val media = remember { ChatMedia.get(context) }
     var file by remember(id, provided, config?.baseUrl) { mutableStateOf<File?>(null) }
@@ -41,8 +41,8 @@ internal fun QqAvatar(id: String, name: String, config: ProtocolConfig?, group: 
             catch (_: Exception) { file = null }
         }
     }
-    Surface(modifier.clip(CircleShape).then(if (click != null || hold != null) Modifier.combinedClickable(
-        onClick = { click?.invoke() }, onLongClick = hold) else Modifier), shape = CircleShape,
+    Surface(modifier.clip(CircleShape).then(if (click != null || hold != null || doubleTap != null) Modifier.combinedClickable(
+        onClick = { click?.invoke() }, onLongClick = hold, onDoubleClick = doubleTap) else Modifier), shape = CircleShape,
         color = MaterialTheme.colorScheme.secondaryContainer) {
         Box(contentAlignment = Alignment.Center) {
             if (group) Icon(Icons.Rounded.Group, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)

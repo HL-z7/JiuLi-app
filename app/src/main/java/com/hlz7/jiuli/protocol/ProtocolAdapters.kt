@@ -152,6 +152,10 @@ abstract class BaseProtocolAdapter : ProtocolAdapter {
     protected fun remember(message: MessageEnvelope, expectedGeneration: Long? = null) {
         synchronized(lifecycleLock) {
             if (config == null || (expectedGeneration != null && connectionGeneration != expectedGeneration)) return
+            if (ChatReactions.change(message) != null) {
+                messageCallback?.invoke(message)
+                return
+            }
             val key = MessageIdentity.messageKey(message)
             synchronized(historyLock) {
                 val list = history.getOrPut(message.sessionId) { mutableListOf() }
@@ -203,31 +207,38 @@ abstract class BaseProtocolAdapter : ProtocolAdapter {
         }
     }
 
-    protected fun parseEvent(obj: JSONObject): MessageEnvelope? {
+    protected fun parseEvent(packet: JSONObject): MessageEnvelope? {
+        val payload = packet.optJSONObject("data")?.takeIf {
+            !packet.has("post_type") && (it.has("post_type") || it.has("notice_type"))
+        }
+        val obj = if (payload == null) packet else JSONObject(payload.toString()).apply {
+            for (key in listOf("self_id", "selfId", "time")) {
+                if (!has(key) && packet.has(key)) put(key, packet.opt(key))
+            }
+        }
         val postType = obj.optString("post_type")
         val expectedSelf = config?.selfId.orEmpty()
-        if (expectedSelf.isNotBlank() && obj.optString("self_id") != expectedSelf) return null
-        if (postType == "notice") {
+        val eventSelf = ChatNotices.id(obj, "self_id", "selfId")
+        if (expectedSelf.isNotBlank() && eventSelf.isNotBlank() && eventSelf != expectedSelf) return null
+        val self = eventSelf.ifBlank { expectedSelf }
+        if (postType == "notice" || postType.isBlank()) {
+            ChatNotices.envelope(obj, self)?.let { return it }
             val kind = obj.optString("notice_type")
-            val poke = MessageContent.isPokeNotice(obj)
-            val recall = kind in setOf("group_recall", "friend_recall")
-            if (!poke && !recall) return null
-            val group = obj.optLong("group_id") > 0
-            val actor = obj.optString("operator_id").takeIf { poke && it.isNotBlank() } ?: obj.optString("user_id")
-            val target = obj.optString("target_id")
-            val self = obj.optString("self_id").ifBlank { expectedSelf }
-            val peer = if (group) obj.optString("group_id") else
-                if (actor == self) target.ifBlank { obj.optString("user_id").takeUnless { it == self }.orEmpty() } else actor
-            if (peer.isBlank()) return null
-            val notice = JSONObject(obj.toString()).put("_app_notice", true)
-            if (recall) notice.put("_app_recall", obj.optString("message_id"))
-            return MessageEnvelope("notice:${obj.optLong("time")}:${obj.toString().hashCode()}", "${if (group) "group" else "private"}:$peer",
-                actor, actor, if (poke) MessageContent.pokeLabel(obj, self) else "一条消息已被撤回",
-                poke && actor.isNotBlank() && actor == self, normalizedTime(obj.optLong("time")), notice.toString())
+            if (kind !in setOf("group_recall", "friend_recall")) return null
+            val group = ChatNotices.id(obj, "group_id")
+            val actor = ChatNotices.id(obj, "operator_id", "user_id")
+            val peer = group.ifEmpty {
+                ChatNotices.id(obj, "user_id").takeUnless { it == self }
+                    ?: ChatNotices.id(obj, "target_id")
+            }
+            val messageId = obj.optString("message_id")
+            if (peer.isBlank() || messageId.isBlank()) return null
+            val notice = JSONObject(obj.toString()).put("_app_notice", true).put("_app_recall", messageId)
+            return MessageEnvelope("notice:recall:$messageId", "${if (group.isNotEmpty()) "group" else "private"}:$peer",
+                actor, actor, "一条消息已被撤回", actor == self, normalizedTime(obj.optLong("time")), notice.toString())
         }
         if (postType !in setOf("message", "message_sent")) return null
-        val expectedSelfId = config?.selfId.orEmpty()
-        if (expectedSelfId.isNotBlank() && obj.optString("self_id") != expectedSelfId) return null
+        if (expectedSelf.isNotBlank() && eventSelf != expectedSelf) return null
         val type = obj.optString("message_type")
         if (type !in setOf("group", "private")) return null
         val group = type == "group"
@@ -356,6 +367,7 @@ class OneBotV11Adapter : BaseProtocolAdapter() {
             val items = response.optJSONObject("data")?.optJSONArray("messages") ?: JSONArray()
             (0 until items.length()).mapNotNull { index ->
                 val item = items.optJSONObject(index) ?: return@mapNotNull null
+                ChatNotices.envelope(item, cfg.selfId, sessionId)?.let { return@mapNotNull it }
                 item.put("self_id", cfg.selfId).put("post_type", "message").put("message_type", if (isGroup) "group" else "private")
                 if (isGroup) item.put("group_id", sessionId.substringAfter(':'))
                 else if (item.optString("user_id") == cfg.selfId) item.put("post_type", "message_sent").put("target_id", sessionId.substringAfter(':'))
@@ -423,7 +435,7 @@ class IcqqWebAdapter : BaseProtocolAdapter() {
                     rejectSocket(generation, "鉴权失败：${obj.optString("error", "令牌无效或权限不足")}")
                     return@let
                 }
-                val eventSelfId = obj.optString("selfId")
+                val eventSelfId = ChatNotices.id(obj, "selfId", "self_id")
                 val type = obj.optString("type")
                 if ((eventSelfId.isBlank() || eventSelfId == selfId) && type == "message_recalled") {
                     val group = obj.optString("groupId").isNotBlank()
@@ -435,23 +447,30 @@ class IcqqWebAdapter : BaseProtocolAdapter() {
                         normalizedTime(obj.optLong("recall_time")), raw.toString()), generation)
                     return@let
                 }
-                if ((eventSelfId.isBlank() || eventSelfId == selfId) && (type == "new_message" || type == "new_private_message")) {
-                    val group = type == "new_message"
-                    val msg = obj.optJSONObject("message") ?: obj.optJSONObject("data")?.optJSONObject("message")
-                        ?: obj.optJSONObject("data") ?: obj
-                    val groupId = obj.optString("groupId").ifBlank { msg.optString("group_id") }
-                    val userId = obj.optString("privateUserId").ifBlank { msg.optString("user_id") }
-                    val target = if (group) groupId else userId
-                    if (target.isNotBlank()) remember(MessageEnvelope(msg.optString("message_id", msg.optString("msg_idx")),
-                        "${if (group) "group" else "private"}:$target", userId,
-                        msg.optString("nickname").ifBlank { msg.optString("sender_name") },
-                        if (MessageContent.isPokeNotice(msg)) MessageContent.pokeLabel(msg, selfId) else MessageContent.preview(msg),
-                        msg.optBoolean("me") || msg.optBoolean("is_bot") || userId == selfId,
-                        normalizedTime(msg.optLong("timestamp", msg.optLong("time"))),
-                        JSONObject(msg.toString()).apply {
-                            val segments = msg.optJSONArray("message") ?: msg.optJSONArray("segments")
-                            if (segments != null) put("message", MessageContent.wire(segments))
-                        }.toString()), generation)
+                if (eventSelfId.isNotBlank() && eventSelfId != selfId) return@let
+                if (type == "message_reaction") {
+                    ChatReactions.socketEvent(obj)?.let { remember(it, generation) }
+                    return@let
+                }
+                val msg = obj.optJSONObject("message") ?: obj.optJSONObject("data")?.optJSONObject("message")
+                    ?: obj.optJSONObject("data") ?: obj
+                val mentionedSelf = ChatNotices.id(msg, "self_id", "selfId")
+                if (mentionedSelf.isNotBlank() && mentionedSelf != selfId) return@let
+                val groupId = ChatNotices.id(obj, "groupId", "group_id").ifBlank { ChatNotices.id(msg, "group_id", "groupId") }
+                val privateId = ChatNotices.id(obj, "privateUserId", "peer_id")
+                val senderId = ChatNotices.id(msg, "user_id", "sender_id")
+                val me = msg.optBoolean("me") || msg.optBoolean("is_bot") || senderId == selfId
+                val sessionHint = when {
+                    groupId.isNotBlank() -> "group:$groupId"
+                    privateId.isNotBlank() -> "private:$privateId"
+                    type == "new_private_message" && !me && senderId.isNotBlank() -> "private:$senderId"
+                    type == "new_private_message" && me -> ChatNotices.id(msg, "target_id").takeIf(String::isNotBlank)?.let { "private:$it" }
+                    else -> null
+                }
+                val notice = ChatNotices.envelope(msg, selfId, sessionHint)
+                if (notice != null) remember(notice, generation)
+                else if (sessionHint != null && type in setOf("new_message", "new_private_message")) {
+                    remember(panelMessage(msg, sessionHint), generation)
                 }
             }
         }
@@ -489,6 +508,21 @@ class IcqqWebAdapter : BaseProtocolAdapter() {
         val cfg = config ?: return Result.failure(IllegalStateException("尚未连接协议端"))
         val target = session?.id?.substringAfter(':').orEmpty()
         val chat = if (session?.isGroup == true) "group" else "private"
+        if (action in setOf("reaction", "reactions")) {
+            if (session?.isGroup != true || target.toLongOrNull()?.let { it > 0 } != true)
+                return Result.failure(IllegalArgumentException("表情回应只适用于群消息"))
+            val base = cfg.baseUrl.trimEnd('/')
+            if (action == "reactions") return httpJson("$base/api/group/reactions?groupId=$target", cfg.accessToken)
+            val seq = ChatReactions.sequence(params.optString("seq"))
+            val face = params.optInt("face_id").takeIf { it in 1..9999 }
+            if (seq.isBlank() || face == null) return Result.failure(IllegalArgumentException("缺少有效的群消息序号或表情编号"))
+            return httpJson("$base/api/group/reaction", cfg.accessToken,
+                JSONObject().put("selfId", selfId).put("groupId", target).put("seq", seq).put("faceId", face).put("faceType", 1))
+                .mapCatching {
+                    check(it.optBoolean("ok")) { it.optString("error").ifBlank { "协议端未确认表情回应成功" } }
+                    it
+                }
+        }
         val id = URLEncoder.encode(params.optString("id"), "UTF-8")
         val management = mapOf("muteMember" to "mute-member", "muteAll" to "mute-all", "setCard" to "set-card",
             "setAdmin" to "set-admin", "kick" to "kick", "quit" to "quit", "groupRequest" to "join-request")
@@ -556,16 +590,25 @@ class IcqqWebAdapter : BaseProtocolAdapter() {
                 val messages = response.optJSONArray("messages") ?: JSONArray()
                 (0 until messages.length()).mapNotNull { index ->
                     val msg = messages.optJSONObject(index) ?: return@mapNotNull null
-                    MessageEnvelope(msg.optString("message_id", msg.optString("msg_idx")), sessionId,
-                        msg.optString("user_id"), msg.optString("nickname"),
-                        if (MessageContent.isPokeNotice(msg)) MessageContent.pokeLabel(msg, selfId) else MessageContent.preview(msg),
-                        msg.optBoolean("me") || msg.optBoolean("is_bot"), normalizedTime(msg.optLong("timestamp", msg.optLong("time"))),
-                        JSONObject(msg.toString()).apply {
-                            val segments = msg.optJSONArray("message") ?: msg.optJSONArray("segments")
-                            if (segments != null) put("message", MessageContent.wire(segments))
-                        }.toString())
+                    ChatNotices.envelope(msg, selfId, sessionId) ?: panelMessage(msg, sessionId)
                 }
             }
+    }
+
+    private fun panelMessage(msg: JSONObject, session: String): MessageEnvelope {
+        val sender = msg.optJSONObject("sender")
+        val senderId = ChatNotices.id(msg, "user_id", "sender_id").ifBlank {
+            sender?.let { ChatNotices.id(it, "user_id") }.orEmpty()
+        }
+        val mine = msg.optBoolean("me") || msg.optBoolean("is_bot") || senderId == selfId
+        val raw = JSONObject(msg.toString()).apply {
+            val segments = msg.optJSONArray("message") ?: msg.optJSONArray("segments")
+            if (segments != null) put("message", MessageContent.wire(segments))
+        }
+        return MessageEnvelope(msg.optString("message_id").ifBlank { msg.optString("msg_idx") }, session,
+            if (mine && senderId.isBlank()) selfId else senderId,
+            msg.optString("nickname").ifBlank { msg.optString("sender_name").ifBlank { sender?.optString("nickname").orEmpty() } },
+            MessageContent.preview(msg), mine, normalizedTime(msg.optLong("timestamp", msg.optLong("time"))), raw.toString())
     }
 
     override suspend fun getSessions(): Result<List<ChatSession>> {

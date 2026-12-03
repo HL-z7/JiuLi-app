@@ -32,7 +32,8 @@ import org.json.JSONArray
 internal fun ConversationMessageRow(message: MessageEnvelope, previous: MessageEnvelope?, all: List<MessageEnvelope>,
     config: ProtocolConfig?, session: ChatSession?, controller: ProtocolController, online: Boolean, selecting: Boolean,
     checked: Boolean, toggle: () -> Unit, menu: () -> Unit, reply: () -> Unit,
-    profile: () -> Unit, mention: () -> Unit, jump: (String) -> Unit, modifier: Modifier = Modifier) {
+    profile: () -> Unit, mention: () -> Unit, jump: (String) -> Unit, modifier: Modifier = Modifier,
+    pokeAvatar: (() -> Unit)? = null, reactions: List<ChatReaction> = emptyList()) {
     val raw = remember(message.rawJson) { runCatching { JSONObject(message.rawJson) }.getOrDefault(JSONObject()) }
     val context = LocalContext.current
     val options = remember { SessionPreferences.get(context) }
@@ -75,7 +76,8 @@ internal fun ConversationMessageRow(message: MessageEnvelope, previous: MessageE
         if (raw.optBoolean("_app_notice") || raw.optBoolean("is_notice") || MessageContent.isPokeNotice(raw)) {
             val poke = MessageContent.isPokeNotice(raw)
             Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
-                Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, border = surfaceOutline(.45f)) {
+                Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, border = surfaceOutline(.45f),
+                    modifier = Modifier.combinedClickable(onClick = {}, onLongClick = menu)) {
                     Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (poke) Icon(Icons.Rounded.TouchApp, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary)
@@ -102,6 +104,7 @@ internal fun ConversationMessageRow(message: MessageEnvelope, previous: MessageE
             if (selecting) Checkbox(checked, { toggle() })
             if (!mine) {
                 QqAvatar(message.senderId, message.senderName, config, provided = avatar, online = online, click = profile,
+                    doubleTap = if (selecting) null else pokeAvatar,
                     hold = if (session?.isGroup == true && online) mention else null)
                 Spacer(Modifier.width(8.dp))
             }
@@ -131,6 +134,15 @@ internal fun ConversationMessageRow(message: MessageEnvelope, previous: MessageE
                             }
                         }
                         RichMessageContent(message, config, controller, online, hideReply = true)
+                    }
+                }
+                if (reactions.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    reactions.take(5).forEach { item ->
+                        Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.secondaryContainer,
+                            border = surfaceOutline(.4f)) {
+                            Text("${faceEmoji(item.emojiId)} ${item.count}", Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                style = MaterialTheme.typography.labelSmall)
+                        }
                     }
                 }
                 if (online && !selecting && repeatEnabled) TextButton(onClick = {

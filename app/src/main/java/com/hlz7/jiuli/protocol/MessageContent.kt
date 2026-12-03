@@ -9,25 +9,9 @@ data class MessagePart(val type: String, val data: JSONObject) {
 }
 
 object MessageContent {
-    internal fun isPokeNotice(raw: JSONObject): Boolean {
-        val kind = raw.optString("notice_type")
-        return kind in setOf("poke", "group_poke", "friend_poke") ||
-            (kind == "notify" && raw.optString("sub_type") == "poke")
-    }
+    internal fun isPokeNotice(raw: JSONObject): Boolean = ChatNotices.kind(raw) == "poke"
 
-    internal fun pokeLabel(raw: JSONObject, selfId: String): String {
-        val actor = raw.optString("operator_id").ifBlank { raw.optString("user_id") }
-        val target = raw.optString("target_id")
-        fun name(id: String, given: String, missing: String) = when {
-            id.isNotBlank() && id == selfId -> "我"
-            given.isNotBlank() -> given.take(80)
-            id.isNotBlank() -> id
-            else -> missing
-        }
-        val from = name(actor, raw.optString("nickname"), "有人")
-        val to = name(target, raw.optString("target_name"), "对方")
-        return "$from ${raw.optString("action").ifBlank { "戳了戳" }.take(32)} $to${raw.optString("suffix").take(80)}"
-    }
+    internal fun pokeLabel(raw: JSONObject, selfId: String): String = ChatNotices.pokeLabel(raw, selfId)
 
     fun preview(raw: JSONObject): String {
         if (isPokeNotice(raw)) return pokeLabel(raw, raw.optString("self_id"))

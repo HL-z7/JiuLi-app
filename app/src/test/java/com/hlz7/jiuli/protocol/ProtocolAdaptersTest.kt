@@ -77,6 +77,78 @@ class ProtocolAdaptersTest {
             adapter.disconnect()
         }
     }
+
+    @Test fun icqqPrivatePokeKeepsConversationSeparateFromActorAndReusesHistoryId() = runBlocking {
+        MockWebServer().use { server ->
+            val received = java.util.concurrent.LinkedBlockingQueue<MessageEnvelope>()
+            val poke = """{"is_notice":true,"notice_type":"poke","message_id":"notice_poke_31","user_id":"123","nickname":"my bot","target_id":"789","target_name":"小璃","timestamp":1700000000}"""
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse =
+                    if (request.path == "/hl-icqq-web-ws") MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                        override fun onOpen(webSocket: WebSocket, response: Response) {
+                            webSocket.send("""{"type":"new_private_message","self_id":"999","privateUserId":"111","message":$poke}""")
+                            webSocket.send("""{"type":"new_private_message","selfId":"123","privateUserId":"789","message":$poke}""")
+                        }
+                    }) else MockResponse().setBody("""{"messages":[$poke]}""")
+            }
+            val adapter = IcqqWebAdapter()
+            adapter.connect(ProtocolConfig(ProtocolKind.ICQQ_WEB, server.url("/hl-icqq-web").toString(),
+                allowLanHttp = true, selfId = "123")) { received.add(it) }
+            try {
+                val live = requireNotNull(received.poll(5, TimeUnit.SECONDS))
+                assertEquals("private:789", live.sessionId)
+                assertEquals("123", live.senderId)
+                assertTrue(live.isOutgoing)
+                assertEquals("我 戳了戳 小璃", live.text)
+                assertEquals(live, adapter.getHistory("private:789", false).getOrThrow().single())
+            } finally { adapter.disconnect() }
+        }
+    }
+
+    @Test fun standaloneOneBotNudgeAndMemberNoticesAreNormalized() {
+        val nudge = JSONObject("""{"type":"nudge","sender_id":"67","receiver_id":"123","time":1700000000}""")
+        val event = requireNotNull(ChatNotices.envelope(nudge, "123"))
+        assertEquals("private:67", event.sessionId)
+        assertEquals("67 戳了戳 我", event.text)
+        assertNull(ChatNotices.envelope(JSONObject("""{"type":"nudge","sender_id":"67","receiver_id":"999"}"""), "123"))
+        val member = requireNotNull(ChatNotices.envelope(JSONObject("""{"notice_type":"group_increase","user_id":67,"group_id":456}"""), "123"))
+        assertEquals("group:456", member.sessionId)
+        assertEquals("67 加入了群聊", member.text)
+    }
+
+    @Test fun icqqReactionUpdateIsSeparateFromMessagesAndCountsEachMemberOnce() = runBlocking {
+        MockWebServer().use { server ->
+            val records = """[{"faceId":76,"userId":"123"},{"faceId":76,"userId":"789"},{"faceId":76,"userId":"789"}]"""
+            val received = java.util.concurrent.LinkedBlockingQueue<MessageEnvelope>()
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                    "/hl-icqq-web-ws" -> MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                        override fun onOpen(webSocket: WebSocket, response: Response) {
+                            webSocket.send("""{"type":"message_reaction","groupId":"456","seq":"89","reactions":$records}""")
+                        }
+                    })
+                    "/hl-icqq-web/api/group/reaction" -> {
+                        val body = JSONObject(request.body.readUtf8())
+                        if (body.optString("seq") == "89" && body.optInt("faceId") == 76 && body.optString("groupId") == "456")
+                            MockResponse().setBody("""{"ok":true,"reactions":$records}""")
+                        else MockResponse().setResponseCode(400)
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+            val adapter = IcqqWebAdapter()
+            adapter.connect(ProtocolConfig(ProtocolKind.ICQQ_WEB, server.url("/hl-icqq-web").toString(),
+                allowLanHttp = true, selfId = "123")) { received.add(it) }
+            try {
+                val change = requireNotNull(ChatReactions.change(requireNotNull(received.poll(5, TimeUnit.SECONDS))))
+                assertEquals("group:456/89", change.key)
+                assertEquals(listOf(ChatReaction("76", 2)), change.reactions)
+                val result = adapter.action("reaction", ChatSession("group:456", "测试群", true),
+                    JSONObject().put("seq", "89").put("face_id", 76))
+                assertTrue(result.isSuccess)
+            } finally { adapter.disconnect() }
+        }
+    }
     @Test fun oneBotSendsTextAsStandardArrayWithoutCqInjection() = runBlocking {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setBody("{\"status\":\"ok\",\"retcode\":0,\"data\":{\"message_id\":123}}"))
